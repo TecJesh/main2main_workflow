@@ -4,8 +4,8 @@ Previous step summary: {previous_step_summary_path}
 
 ━━━ MISSION ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-You are a single agent. Do NOT use TeamCreate or Agent tools — work
-directly without sub-agents.
+You are a single agent. Do NOT use TeamCreate or Agent tools (or any
+other sub-agent/task tools) — work directly without sub-agents.
 
 Triton-Ascend is a fork of upstream Triton (triton-lang/triton) that adds
 Ascend NPU support.

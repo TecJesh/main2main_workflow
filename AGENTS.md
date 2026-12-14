@@ -55,6 +55,7 @@ All `git add` calls use `git add -u` (tracked-only) to avoid staging test artifa
 | `TA_LLVM20COMPAT_MAX_RETRIES` | Guard fix-loop retries: adjust LLVM patch → rebuild LLVM → rebuild TA (default 3, each costs an LLVM rebuild). |
 | `PUSH_TO_GITHUB=true` + `GITHUB_REPO=owner/name` | Enables `push_to_github`; requires `gh` logged in. |
 | `AI_BACKEND=opencode\|claude` | Force AI backend; default auto-detects. |
+| `TA_OPENCODE_MODEL` | Optional opencode model (`provider/model#variant`), e.g. `model_name`; unset = opencode default. Passed as `--model` (opencode backend only). |
 | `LLVM_INSTALL_PREFIX` | Path to LLVM for building triton-ascend. |
 | `CONDA_ENV` | Conda env name (default: `ta-upgrade`). |
 | `NUM_PROCS` | Number of parallel pytest workers (default: 16). |
