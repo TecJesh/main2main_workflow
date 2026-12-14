@@ -34,8 +34,9 @@ The active mode is: {mode}
   Ascend Backend Adaptation tracking — in conflict, fix, setup_sync, and
   patch_fix modes, whenever you adapt Ascend-side code or patches to
   follow upstream changes (API/signature updates, attribute or op
-  renames, deleted frontend ops, LLVM version changes, setup.py syncs,
-  patch hunk adjustments), record EACH adaptation point in
+  renames, frontend op definition changes — deleted or incompatibly
+  modified, LLVM version changes, setup.py syncs, patch hunk
+  adjustments), record EACH adaptation point in
   {step_dir}/step_summary.md under the heading "Ascend Backend
   Adaptation", one line per entry, near the TOP of the file:
 
@@ -75,8 +76,9 @@ The active mode is: {mode}
     ## Ascend Backend Adaptation
     - Collect every "Ascend Backend Adaptation" entry from the step
       summaries and group them by adaptation type (upstream API /
-      signature changes, attribute / op renames, deleted frontend ops,
-      LLVM version changes, setup.py syncs, patch adjustments).
+      signature changes, attribute / op renames, frontend op definition
+      changes — deleted or incompatibly modified, LLVM version changes,
+      setup.py syncs, patch adjustments).
     - For each entry list: the upstream change that triggered it
       (commit SHA or file/API), the Ascend-side files changed, and the
       adaptation made.
@@ -99,13 +101,15 @@ The active mode is: {mode}
 
     ## Manual Adaptation Required
     - Collect every "Manual adaptation required" entry from the step
-      summaries (deleted frontend op strategy): for each entry list
-      the op, the upstream commit that removed it, the files restored
-      into the TA source patches, and the skipped tests.
+      summaries (frontend op definition change strategy): for each
+      entry list the op, the upstream commit that removed or changed
+      it, what changed (deleted vs modified), the files restored /
+      compat-preserved into the TA source patches, and the skipped
+      tests.
     - State clearly that these are intentional TEMPORARY
-      preservations: the Ascend backend keeps the op via the TA source
-      patch, and a human must adapt/remove them later — do NOT claim
-      they are resolved.
+      preservations: the Ascend backend keeps the old definition /
+      interface via the TA source patch, and a human must adapt/remove
+      it later — do NOT claim they are resolved.
 
     ## Known Issues / Skipped Tests
     - Collect every "Known Issues / Skipped Tests" entry from
@@ -188,21 +192,33 @@ The active mode is: {mode}
       merged tree (both are .patch text — prefer the one that is most
       recent; the workflow re-adjusts them after the merge anyway).
 
-── deleted frontend op strategy ──────────────────────────────────────
+── frontend op definition change strategy ────────────────────────────
 
   Applies in conflict and fix modes.  Trigger: the upstream code merged
-  this step DELETED a frontend TritonOp from its .td definition file
-  (include/triton/Dialect/Triton/IR/*.td, together with its C++ side
-  under lib/Dialect/Triton/IR/ when needed) that the Ascend backend
-  (third_party/ascend/, lib/Target/Ascend/) still references —
-  typically surfaced as build errors (unknown op, missing
-  symbol/registration) or test failures.
+  this step DELETED or INCOMPATIBLY MODIFIED a frontend TritonOp in its
+  .td definition file (include/triton/Dialect/Triton/IR/*.td, together
+  with its C++ side under lib/Dialect/Triton/IR/ when needed) that the
+  Ascend backend (third_party/ascend/, lib/Target/Ascend/) or the
+  existing tests still rely on under the OLD definition — typically
+  surfaced as build errors (unknown op, missing symbol/registration,
+  signature mismatch) or test failures whose semantics changed.
 
-  ⚠️  DO NOT follow the deletion.  The Ascend backend code for the op
-  is KEPT, and the op itself is preserved via the TA source patch
-  scheme.  These op changes are temporary preservation — they must be
-  listed in the PR description and will be adapted MANUALLY by the
-  team later.  Full details:
+  "Incompatibly modified" means the change alters the interface or
+  semantics the Ascend backend / existing tests rely on: operands or
+  results added/removed/reordered/retyped, attributes added/removed/
+  renamed/default-changed, assemblyFormat changed, builder/create()
+  signature changed, traits changed, or the op renamed/merged while
+  also changing its interface.  A purely mechanical rename whose
+  semantics are unchanged is NOT this case — adapt the Ascend call
+  sites directly.
+
+  ⚠️  DO NOT follow the deletion or the semantic change, and do NOT
+  rewrite the Ascend backend or the tests to the new semantics.  The
+  Ascend backend code for the op is KEPT, and the old definition /
+  old interface is preserved via the TA source patch scheme.  These
+  op changes are temporary preservation — they must be listed in the
+  PR description and will be adapted MANUALLY by the team later.
+  Full details:
   {reference_dir}/06-deleted-frontend-op-strategy.md
 
   Rules (in order):
@@ -210,12 +226,12 @@ The active mode is: {mode}
     1. KEEP the Ascend backend code for the op
        (third_party/ascend/, lib/Target/Ascend/).  Adapt it only when
        OTHER upstream API changes force a minimal compile fix — never
-       delete the op handling.
+       delete or semantically rewrite the op handling.
 
-    2. RESTORE the pre-merge op definition into the merged .td file
-       (and its C++ implementation when the build needs it).  In fix
-       mode the step's merge commit is HEAD and its first parent is
-       the pre-merge tree — recover the deleted op from there:
+    2. DELETED op — RESTORE the pre-merge op definition into the merged
+       .td file (and its C++ implementation when the build needs it).
+       In fix mode the step's merge commit is HEAD and its first parent
+       is the pre-merge tree — recover the deleted op from there:
          git -C {ascend_path} show HEAD^1:<path>
        (the reverse diff `git -C {ascend_path} diff HEAD HEAD^1 --
        <path>` shows exactly what was deleted).  If the op was already
@@ -224,36 +240,65 @@ The active mode is: {mode}
        definition/registration to the merged file, keeping the
        surrounding merged code intact.
 
-    3. RECORD every restored file in {step_dir}/op_restore_files.txt —
-       one repo-root relative path per line (e.g.
-       include/triton/Dialect/Triton/IR/TritonOps.td,
+    3. MODIFIED op — RESTORE the OLD INTERFACE COMPATIBLY; never
+       wholesale-revert the upstream definition.  Upstream's own code
+       (Python frontend, lib/Dialect/Triton/IR/Ops.cpp, other passes)
+       may already use the new definition, so keep the upstream
+       operands/attributes/builders/assemblyFormat and add the old
+       interface back alongside them, e.g.:
+         — renamed attribute/getter: restore the old name as an alias
+           getter (extraClassDeclaration) or keep the old attribute
+         — operand order/count changed: add a builder overload with
+           the old signature that maps onto the new operands
+         — assemblyFormat changed: keep the old format, or provide a
+           custom printer/parser that accepts both old and new
+         — new required attribute: give it a default in the
+           builder/verifier that preserves the old behavior
+         — op split/renamed incompatibly: keep the old def (or
+           old-name alias op) as a compatibility op for the backend;
+           bridging to the upstream op is manual work
+       Recover the pre-merge definition from HEAD^1:
+         git -C {ascend_path} show HEAD^1:<path>
+         git -C {ascend_path} diff HEAD^1 HEAD -- <path>
+       (note: this diff direction shows what upstream changed).  If the
+       op changed before this step, use `git -C {ascend_path} log` to
+       find the last commit with the old definition.
+
+    4. RECORD every restored/compat-edited file in
+       {step_dir}/op_restore_files.txt — one repo-root relative path
+       per line (e.g. include/triton/Dialect/Triton/IR/TritonOps.td,
        lib/Dialect/Triton/IR/Ops.cpp), ONLY files where you restored
-       deleted frontend op code.  The workflow regenerates those edits
-       into the TA source patch
+       or compat-preserved frontend op code.  The workflow regenerates
+       those edits into the TA source patch
        (third_party/ascend/patch/triton-ascend-*.patch), restores the
-       sources to HEAD, and the build re-applies the patch — the
-       restored op therefore survives every build.  Do NOT edit the
+       sources to HEAD, and the build re-applies the patch — the old
+       definition therefore survives every build.  Do NOT edit the
        .patch files yourself in this mode.
 
-    4. SKIP the affected tests instead of deleting them: add
+    5. KEEP the existing tests as they are — under the preserved old
+       definition they should still pass.  SKIP only tests that cannot
+       run even with it (e.g. they exercise upstream-only new
+       semantics), instead of deleting or rewriting them: add
          @pytest.mark.skip(
-             reason="upstream removed <op>; Ascend backend keeps it "
-                    "via TA source patch — manual adaptation required")
-       to each test exercising the deleted op (tests under
-       third_party/ascend/unittest/ only).  The reason MUST name the
-       op and state that manual adaptation is pending.
+             reason="upstream removed/changed <op>; old definition "
+                    "preserved via TA source patch — manual adaptation "
+                    "required")
+       (tests under third_party/ascend/unittest/ only).  The reason
+       MUST name the op and state that manual adaptation is pending.
+       Do NOT rewrite test assertions/calls to the new semantics.
 
-    5. DOCUMENT in {step_dir}/step_summary.md under a
-       "Manual adaptation required" heading: each restored op, the
-       upstream commit that deleted it, the restored files, and the
-       skipped tests.  The report mode collects these entries into the
-       PR description.
+    6. DOCUMENT in {step_dir}/step_summary.md under a
+       "Manual adaptation required" heading: each affected op, the
+       upstream commit, whether it was deleted or modified (and the
+       concrete old→new change), the restored files and compat
+       approach, and the skipped tests.  The report mode collects
+       these entries into the PR description.
 
   Conflict-mode note: when a conflict is caused by an upstream op
-  deletion, keep the Ascend backend side of the conflict and accept
-  the upstream deletion in the frontend files — do NOT re-add the op
-  during conflict resolution.  The fix loop then applies the strategy
-  above when the backend fails to build against the missing op.
+  deletion or modification, keep the Ascend backend side of the
+  conflict and accept the upstream frontend change — do NOT re-add or
+  revert the op during conflict resolution.  The fix loop then applies
+  the strategy above when the backend fails to build or tests fail.
 
 ── patch_fix mode ──────────────────────────────────────────────────
 
@@ -378,8 +423,8 @@ The active mode is: {mode}
                     "manual follow-up required")
        Skip markers go into test files under
        {ascend_path}/third_party/ascend/unittest/ ONLY (same path rule
-       as the deleted-frontend-op strategy).  Keep existing decorators
-       and the test body unchanged.
+       as the frontend op definition change strategy).  Keep existing
+       decorators and the test body unchanged.
     3. Build errors are NOT covered by this rule — if the failure is a
        compile/build error, keep fixing it normally.
     4. In {step_dir}/step_summary.md, add a
@@ -455,10 +500,12 @@ The active mode is: {mode}
        - Build error → check include paths, missing symbols, CMake changes
        - Import error → module path or symbol may have moved upstream
        - Test failure → trace back to root cause in source code
-       - Upstream deleted a frontend TritonOp from its .td file that
-         the backend still uses (unknown op / missing symbol traced to
-         include/triton/Dialect/Triton/IR/*.td) →
-         apply the "deleted frontend op strategy" section above
+       - Upstream deleted or incompatibly modified a frontend TritonOp
+         in its .td file that the backend / tests still rely on
+         (unknown op, missing symbol/signature mismatch traced to
+         include/triton/Dialect/Triton/IR/*.td, or test semantics
+         changed) → apply the "frontend op definition change strategy"
+         section above
        - Environment flake → note but do not fix (timeout, network, resource)
     3. For each actionable failure, consult reference docs (see README.md index).
        Always-useful quick guides:
@@ -504,12 +551,12 @@ The active mode is: {mode}
            {ascend_path}/third_party/ascend/
            {ascend_path}/python/triton/extension/
            {ascend_path}/python/triton/runtime/libentry.py
-       - For test skips (deleted frontend op strategy or FINAL-RETRY
-         skip), verify the test file is under
+       - For test skips (frontend op definition change strategy or
+         FINAL-RETRY skip), verify the test file is under
          {ascend_path}/third_party/ascend/unittest/
-       - For op restorations (deleted frontend op strategy), verify the
-         file is listed in {step_dir}/op_restore_files.txt AND is under
-         one of:
+       - For op restorations / compat preservation (frontend op
+         definition change strategy), verify the file is listed in
+         {step_dir}/op_restore_files.txt AND is under one of:
            {ascend_path}/include/triton/Dialect/Triton/IR/
            {ascend_path}/lib/Dialect/Triton/IR/
        - If ANY modified file is outside these paths, REVERT that change
@@ -523,12 +570,12 @@ The active mode is: {mode}
        paths.  List ONLY the files YOU changed — do NOT include
        pre-existing working-tree changes such as the build-applied
        patch content.
-       When you applied the deleted frontend op strategy, ALSO write
-       {step_dir}/op_restore_files.txt — one repo-root relative path
-       per line, exactly the subset of modified_files.txt where you
-       restored deleted frontend op code.  The workflow regenerates
-       those files into the TA source patches (they are never
-       committed directly).
+       When you applied the frontend op definition change strategy,
+       ALSO write {step_dir}/op_restore_files.txt — one repo-root
+       relative path per line, exactly the subset of modified_files.txt
+       where you restored or compat-preserved frontend op code.  The
+       workflow regenerates those files into the TA source patches
+       (they are never committed directly).
     8. Write fix summary to {step_dir}/step_summary.md — include
        "Ascend Backend Adaptation" entries (shared rule above) for
        every upstream change you adapted the Ascend backend to
@@ -639,10 +686,12 @@ The active mode is: {mode}
       — direct OP patch strategy (TA-side only), patch format, OP change analysis
       — USE FOR: generating LLVM backward-compatible OP patches (ir_generate_patch mode)
   {reference_dir}/06-deleted-frontend-op-strategy.md
-      — upstream deleted a TritonOp from its .td file: keep backend,
-        restore the pre-merge op into the TA source patch, skip tests
-        with reasons, PR "manual adaptation" list
-      — USE FOR: deleted frontend TritonOp in .td files (conflict or fix mode)
+      — upstream deleted or incompatibly modified a TritonOp in its
+        .td file: keep backend, restore the old definition / old
+        interface compatibly into the TA source patch, keep or skip
+        tests with reasons, PR "manual adaptation" list
+      — USE FOR: frontend TritonOp definition changes in .td files
+        (conflict or fix mode)
 
 ━━━ RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -1247,11 +1296,12 @@ For fix mode, additionally output:
   - Each failure and its root cause
   - Fix applied and rationale
   - Any failures that were intentionally not fixed (e.g., env flakes)
-  - {step_dir}/op_restore_files.txt — ONLY when the deleted frontend
-    op strategy was applied: one repo-root relative path per line for
-    every file where deleted frontend op code was restored.  The
-    workflow regenerates these into the TA source patches; they are
-    never committed directly.
+  - {step_dir}/op_restore_files.txt — ONLY when the frontend op
+    definition change strategy was applied: one repo-root relative
+    path per line for every file where the old definition / old
+    interface was restored or compat-preserved.  The workflow
+    regenerates these into the TA source patches; they are never
+    committed directly.
 
 After completing all work and writing archive files, stop. No final JSON
 or extra summary output is required.

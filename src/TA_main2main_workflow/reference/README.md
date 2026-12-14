@@ -59,12 +59,13 @@
 - IR 兼容性问题诊断流程
 
 ### [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md)
-**上游删除前端 TritonOp（.td 定义）的处置策略**
-- 保留 Ascend 后端对应代码，不跟随删除
-- 合并前的 op 定义恢复进 `triton-ascend-*.patch`（fix-then-regenerate 机制）
-- 对应测试用例 skip 并写明原因（规范格式）
+**上游前端 TritonOp 定义变更（删除 / 修改）的处置策略**
+- 保留 Ascend 后端对应代码，不跟随删除、不改写为新语义
+- 删除：恢复合并前的 op 定义；修改：兼容式补回旧接口（alias getter、builder 重载、双格式 parser 等）
+- 旧定义 / 兼容层机械回流进 `triton-ascend-*.patch`（fix-then-regenerate 机制）
+- 既有用例保留，仅在旧定义下无法运行时 skip 并写明原因（规范格式）
 - op 变更点写入 PR 描述 "Manual Adaptation Required"，标注需人工适配
-- 边界场景速查表（op 重命名、Ascend 特有 API 删除等不适用本策略）
+- 边界场景速查表（纯机械重命名、Ascend 特有 API 删除等不适用本策略）
 
 ---
 
