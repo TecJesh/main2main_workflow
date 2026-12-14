@@ -61,7 +61,7 @@ Phase 3: 3.4.x → 3.5.x（最终阶段）
 | **Python 前端架构重构** | 保留上游新架构，适配 Ascend 后端钩子 | semantic.py 重构 |
 | **C++ MLIR API 变更** | 全部采用新 API | `get<>()` → `cast<>()` |
 | **编译流程变更** | 保留上游流程 + 插入 Ascend 特有步骤 | BC 字节码管线 |
-| **算子定义变更** | 保留上游标准，适配 Ascend 转换器 | DotScale 属性重命名 |
+| **算子定义变更** | 简单改名/语义不变 → 直接适配 Ascend 转换器；破坏兼容的增删、格式或语义变化 → 按 06 保留旧定义（兼容层），人工后续适配 | DotScale 属性重命名（直接适配）；TT_LoadOp 参数/格式变更（保留旧接口） |
 | **构建系统** | 保留上游 CMake 结构 + Ascend 扩展 | LLVM 版本宏 |
 | **测试用例** | 保留上游测试 + Ascend 特有测试 | pytest_ut 目录 |
 
@@ -277,7 +277,7 @@ git log --oneline <upstream-3.2-ref>..<upstream-3.5-ref> -- <file>
 1. **不要直接 git merge 上游 main** — 上游 main 可能包含不稳定的 API
 2. **不要删除上游的测试用例** — 用 `pytest.mark.skip` 标记暂时不支持的
 3. **不要随意回退上游变更** — 仅在 Ascend 后端无法适配时使用 revert
-4. **不要跟随上游删除前端 op 定义** — 上游删除 `.td` 中定义的 TritonOp、而 Ascend 后端仍依赖时，按 [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) 处置（保留后端 + op 恢复进 TA source patch + skip 测试 + PR 记录待人工适配）
+4. **不要跟随上游删除或破坏性修改前端 op 定义** — 上游删除 `.td` 中定义的 TritonOp，或修改其 operand/属性/assemblyFormat/builder 签名等导致 Ascend 后端不兼容、既有用例语义变化时，按 [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) 处置（保留后端 + 旧定义/旧接口兼容保留进 TA source patch + 用例保留或必要时 skip + PR 记录待人工适配）；纯机械改名仍直接适配
 5. **不要跳过中间版本** — 3.2→3.5 直接跳会导致大量冲突难以定位
 
 ### 5.3 冲突预防

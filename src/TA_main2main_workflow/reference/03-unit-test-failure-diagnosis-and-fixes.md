@@ -464,9 +464,9 @@ import pytest
 @pytest.mark.xfail(reason="known issue: output precision mismatch")
 ```
 
-上游删除前端 op（`.td` 定义）导致测试失败的场景，skip reason 必须写明 op 名与
-"后端经 TA source patch 保留、待人工适配"，完整处置流程见
-[06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) §2.4：
+上游删除或破坏性修改前端 op（`.td` 定义）导致测试失败的场景，skip reason 必须
+写明 op 名与 "旧定义经 TA source patch 保留、待人工适配"，完整处置流程见
+[06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) §2.2.3 / §2.3.4：
 
 ```python
 @pytest.mark.skip(

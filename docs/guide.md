@@ -275,7 +275,7 @@ config 作为第二个参数，不再散落各处的 `os.getenv()` 调用。
 
 1. **AI 自检** (prompt.md)：提交前自查文件路径和修复根因
 2. **代码硬校验** (validate_fix)：检查修改文件路径，不通过则 revert + 反馈；
-   上游删除前端 op 的恢复文件经 `op_restore_files.txt` 报告，仅允许
+   上游删除/不兼容修改前端 op 的恢复文件经 `op_restore_files.txt` 报告，仅允许
    `include/triton/Dialect/Triton/IR/` 与 `lib/Dialect/Triton/IR/`（回流 TA
    source patch，不直接提交）
 3. **实际验证**：编译/测试结果
@@ -305,31 +305,37 @@ merge → (无冲突) → build → test → pass → commit → DONE
 ### 有冲突需修复
 merge → conflict → AI resolve → build fail → AI fix → build pass → test fail → AI fix → test pass → commit → DONE
 
-### 上游删除前端 TritonOp（.td 定义）
+### 上游前端 TritonOp 定义变更（删除 / 修改）
 
-上游合并代码删除了 `.td` 中定义的 TritonOp（如 `TritonOps.td`），而 Ascend 后端
-仍在使用该 op 时，**不跟随删除**：
+上游合并代码删除或破坏性修改 `.td` 中定义的 TritonOp（如 `TritonOps.td` 的
+`TT_LoadOp`），而 Ascend 后端或既有用例仍依赖旧定义时，**不跟随删除、也不在
+同步中改写为新语义**：
 
 1. **保留后端代码** — `third_party/ascend/`、`lib/Target/Ascend/` 中对该 op 的
-   处理逻辑不删
-2. **恢复合并前的 op 定义** — AI 从 merge commit 的第一父提交
-   （`git show HEAD^1:<path>`）取出被删 op，恢复到 `.td`/Ops.cpp 源码中，并把
-   文件清单写入 `op_restore_files.txt`；workflow 机械回流进
+   处理逻辑不删、不重写；仅做与 op 变更无关的最小编译适配
+2. **旧定义以 patch 方式存活** — 删除场景从 merge commit 第一父提交
+   （`git show HEAD^1:<path>`）恢复被删 op；修改场景在保留上游新定义的同时，
+   兼容式补回旧接口（alias getter、builder 重载、双格式 printer/parser 等），
+   而不是整块回退。文件清单写入 `op_restore_files.txt`，workflow 机械回流进
    `third_party/ascend/patch/triton-ascend-*.patch`（fix-then-regenerate，与
    npuir 回流同构），还原源码、`git apply --check` 验证——构建时 setup.py 自动
-   apply patch，后端因此编译通过
-3. **skip 对应测试用例** — 加 `pytest.mark.skip`，reason 写明 op 名 +
-   "后端经 TA source patch 保留、待人工适配"，不删除测试
+   apply patch，后端因此编译通过，既有用例保持旧语义
+3. **用例保留** — 既有用例不改写、不删除；仅在旧定义下仍无法运行时加
+   `pytest.mark.skip`，reason 写明 op 名 + "旧定义经 TA source patch 保留、
+   待人工适配"
 4. **PR 描述体现 op 变更点** — report mode 收集 step_summary 中的
-   "Manual adaptation required" 条目，进入 PR 描述，后续由人工适配（移除
-   patch 恢复 section、适配后端、取消 skip）
+   "Manual adaptation required" 条目（op、上游提交、删除/修改类型、恢复文件、
+   skip 用例），进入 PR 描述，后续由人工适配（按上游新定义迁移后端与用例、移除
+   兼容层/patch 恢复 section、取消 skip）
 
-完整策略见 `reference/06-deleted-frontend-op-strategy.md`。
+纯机械改名（语义不变）仍直接适配 Ascend 调用处，不走此策略。完整策略见
+`reference/06-deleted-frontend-op-strategy.md`。
 
 ### 后端适配点总结（Ascend Backend Adaptation）
 
 上游每次同步都会迫使 Ascend 后端做随上游变化的适配（API/签名变更、op 改名、
-删除前端 op、LLVM 版本升级、setup.py 同步、patch hunk 漂移等）。为让 PR
+前端 op 定义变更（删除/不兼容修改）、LLVM 版本升级、setup.py 同步、patch hunk
+漂移等）。为让 PR
 reviewer 一次看清本次同步的全部适配点：
 
 1. **step 级记录** — conflict / fix / setup_sync / patch_fix 模式要求 AI 把每个
