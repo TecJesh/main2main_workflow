@@ -9,6 +9,8 @@ Environment variables:
   TRITON_PATH          — path to upstream triton repo (default: uses remote)
   TRITON_TARGET_COMMIT — specific upstream commit to sync to (default: HEAD)
   AI_BACKEND           — "opencode" or "claude" (default: auto-detect)
+  TA_OPENCODE_MODEL    — optional opencode model ("provider/model#variant");
+                         unset = opencode default
   SKIP_AI_ANALYSIS     — set to "true" to skip AI calls
   SKIP_BUILD           — set to "true" to skip build step
   SKIP_E2E_TEST        — set to "true" to skip test step

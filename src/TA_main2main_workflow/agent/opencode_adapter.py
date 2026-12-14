@@ -65,6 +65,15 @@ def _detect_backend() -> str:
     )
 
 
+def _backend_model_label(backend: str) -> str:
+    """Human-readable model for the console header."""
+    if backend == "opencode":
+        return os.getenv("TA_OPENCODE_MODEL", "").strip() or "(opencode default)"
+    if backend == "claude":
+        return os.getenv("ANTHROPIC_MODEL", "").strip() or "(claude default)"
+    return ""
+
+
 # ── mode labels for display ──────────────────────────────────────────────────
 
 _MODE_LABELS: dict[str, str] = {
@@ -121,6 +130,9 @@ def run_opencode_adapter(inputs: dict[str, Any]) -> AIResult:
     print(f"\n{'═' * 60}", flush=True)
     print(f"  {mode_label}", flush=True)
     print(f"  Backend: {backend}  |  Step: {step_id}", flush=True)
+    model_label = _backend_model_label(backend)
+    if model_label:
+        print(f"  Model: {model_label}", flush=True)
     print(f"  Time: {time.strftime('%H:%M:%S')}", flush=True)
     print(f"{'═' * 60}", flush=True)
 
@@ -204,10 +216,36 @@ def _run_opencode(inputs: dict[str, Any]) -> AIResult:
                 print(f"\n[opencode] stderr tail:\n{stderr_content}", flush=True)
         break
 
-    result = _build_result(step_path, inputs.get("ascend_path", ""), "".join(all_lines))
+    text_output = _extract_opencode_text(all_lines)
+    result = _build_result(
+        step_path,
+        inputs.get("ascend_path", ""),
+        text_output or "".join(all_lines),
+    )
     if last_reason and not result.step_summary:
         result.step_summary = f"opencode process stopped due to {last_reason}"
     return result
+
+
+def _extract_opencode_text(lines: list[str]) -> str:
+    """Extract readable assistant text from opencode JSONL event lines.
+
+    Used only as the ``step_summary`` fallback when the AI did not write
+    ``step_summary.md`` — raw JSONL is not a useful summary.
+    """
+    parts: list[str] = []
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if ev.get("type") != "text":
+            continue
+        part = ev.get("part") or {}
+        text = part.get("text", "")
+        if text:
+            parts.append(text)
+    return "".join(parts)
 
 
 def _build_opencode_continue(
@@ -275,21 +313,39 @@ def _run_opencode_once(
     stderr_path: Path | None,
 ) -> tuple[list[str], _StopReason | None]:
     stderr_fh = stderr_path.open("a", encoding="utf-8") if stderr_path else None
+    cmd = [
+        "opencode",
+        "run",
+        "--format",
+        "json",
+        "--dangerously-skip-permissions",
+    ]
+    model = os.getenv("TA_OPENCODE_MODEL", "").strip()
+    if model:
+        cmd.extend(["--model", model])
     proc = subprocess.Popen(
-        [
-            "opencode",
-            "run",
-            "--format",
-            "json",
-            "--dangerously-skip-permissions",
-            prompt,
-        ],
+        cmd,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=stderr_fh or subprocess.DEVNULL,
         text=True,
         bufsize=1,
         env=_subprocess_env(),
     )
+
+    # Pass the prompt on stdin: `opencode run` reads the full piped stdin
+    # when no positional message is given, avoiding the 128 KiB Linux
+    # per-argument limit (prompts can exceed it in some modes).
+    def _write_stdin():
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+
+    stdin_thread = threading.Thread(target=_write_stdin, daemon=True)
+    stdin_thread.start()
 
     lines_queue: queue.Queue[str | None] = queue.Queue()
 
