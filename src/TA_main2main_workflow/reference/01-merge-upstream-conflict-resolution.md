@@ -240,12 +240,27 @@ git commit -m "merge: upstream Triton <version>"
 | `third_party/ascend/backend/compiler.py` | 编译流程变更 | 保留 Ascend 流程 + 上游改进 | Compiler |
 | `third_party/ascend/triton_ascend.cc` | IR 构建器参数变更 | 添加新的 static 参数 | Backend |
 | `CMakeLists.txt` | 构建选项变更 | 保留上游 + Ascend 扩展宏 | Build |
-| `setup.py` | 依赖版本更新 | 采用上游新依赖版本 | Build |
-| `setup_ascend.py` | Ascend 构建入口（TA 侧 fork，上游无此文件） | 无上游冲突；合并后由 workflow 同步上游 setup.py 变更，保留 Ascend 特有逻辑；解决编译报错时允许修改 | Build |
+| `setup.py` | 依赖版本更新 / 构建入口 | 采用上游变更，同时保留 Ascend 构建钩子（`third_party/ascend/build` 的 prepare/activate）；解决编译报错时允许修改 | Build |
+| `setup_ascend.py` | 旧分支的 Ascend 构建入口（当前分支已删除） | 当前分支无此文件；仅旧分支由 workflow 同步上游 setup.py 变更，保留 Ascend 特有逻辑 | Build |
 | `cmake/llvm-hash.txt` | LLVM 版本号变更（旧格式） | **直接采用上游版本**（该文件由上游维护） | Build |
 | `cmake/llvm-info.json` | LLVM 版本号变更（新格式，取 `llvm_hash` 字段） | **直接采用上游版本**（该文件由上游维护） | Build |
 
-### 4.3 使用 `git blame` 定位问题
+### 4.3 setup.py 与 Ascend 构建钩子（当前分支）
+
+当前分支的 `setup.py` 只在两处调用 Ascend 钩子：顶部的 `_ascend_prepare()` 和
+`setup(...)` 之前的 `_ascend_activate()`。Ascend 特有的构建逻辑全部在
+`third_party/ascend/build/`（主要是 `setup_patch.py` 的 `prepare` / `activate` /
+`patch_module` / `_build_setup_kwargs` / CMakeBuild 覆盖）。
+
+上游 `setup.py` 变更后，workflow 的 `setup_sync` 步骤会让 AI 对照上游 diff 检查
+该钩子层依赖的 setup.py 符号（`BackendInstaller`、`backends`、`CMakeBuild`、
+`download_and_copy_dependencies`、`get_base_dir`、`check_env_flag`、
+`get_triton_cache_path`、`is_offline_build`、`get_cmake_dir`、
+`get_packages`/`get_package_dirs`/`get_entry_points`、`setup()` 关键字参数、
+`python/build_helpers.py` 的 `get_llvm_package_info`/`Package`/`BuildHelperArgs`
+等），必要时调整钩子层；`setup.py` 本身只保留两个钩子调用和上游内容。
+
+### 4.4 使用 `git blame` 定位问题
 
 当编译报错时，快速定位是上游还是 Ascend 引入的变更：
 

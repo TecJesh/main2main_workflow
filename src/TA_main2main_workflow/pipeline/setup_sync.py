@@ -1,14 +1,22 @@
-"""Pipeline step: keep setup_ascend.py in sync with setup.py.
+"""Pipeline step: keep the Ascend setup layer in sync with upstream setup.py.
 
-triton-ascend builds via ``python setup_ascend.py install`` — the
-Ascend fork of setup.py — so upstream changes merged into setup.py
-must be ported into setup_ascend.py while preserving its
-Ascend-specific parts.  setup_ascend.py may also be modified later
-during build-error fixing (see the allowed prefixes in fix.py).
+Two architectures are supported:
+
+* **hooks** (current branches) — ``setup.py`` carries two Ascend hook calls
+  (``_ascend_prepare()`` / ``_ascend_activate()``) and the Ascend-specific
+  setup overrides live under ``third_party/ascend/build/`` (mainly
+  ``setup_patch.py``).  When a merge step changes ``setup.py``, the AI
+  compares the upstream diff against that override layer and adjusts it
+  when upstream renamed, moved, or reshaped the names it depends on.
+* **legacy** (older branches) — ``setup_ascend.py`` is the Ascend fork of
+  setup.py; upstream setup.py changes must be ported into it.
+
+Both paths are no-ops when ``setup.py`` was not changed by the step's merge.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from TA_main2main_workflow.agent.opencode_adapter import run_opencode_adapter
@@ -22,23 +30,27 @@ log = get_logger(__name__)
 
 SETUP_FILE = "setup.py"
 SETUP_ASCEND_FILE = "setup_ascend.py"
+SETUP_HOOKS_PREFIX = "third_party/ascend/build/"
+SETUP_HOOKS_ENTRY = SETUP_HOOKS_PREFIX + "setup_patch.py"
 
 # Max AI sync attempts (same spirit as the patch adjustment loop).
 _MAX_SYNC_ATTEMPTS = 3
 
 
 def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
-    """Port this step's upstream setup.py changes into setup_ascend.py.
+    """Sync the Ascend setup layer with this step's upstream setup.py diff.
 
-    No-op when setup_ascend.py does not exist or setup.py was not
-    changed by this step's merge.  The AI is allowed to edit ONLY
-    setup_ascend.py; any other modification is reverted.  Sync edits
-    stay in the working tree and are committed with the step.
+    Legacy branches: port the diff into ``setup_ascend.py``.
+    Current branches: review ``third_party/ascend/build/`` (mainly
+    ``setup_patch.py``) against the diff and adjust the overrides only
+    when the upstream change invalidates them.
+
+    No-op when ``setup.py`` was not changed by the step's merge or no
+    Ascend setup layer exists.  AI edits are restricted to the layer's
+    files; anything else is reverted.  Edits stay in the working tree and
+    are committed with the step.
     """
     ascend_path = Path(ctx.triton_ascend_path)
-    if not (ascend_path / SETUP_ASCEND_FILE).exists():
-        log.info("setup_ascend.py not present — nothing to sync")
-        return ctx
 
     # Did this step's merge (including AI conflict resolution, already
     # committed) change setup.py at all?
@@ -56,6 +68,11 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
             log.info(f"{SETUP_FILE} unchanged this step — sync not needed")
             return ctx
 
+    legacy = (ascend_path / SETUP_ASCEND_FILE).exists()
+    if not legacy and not (ascend_path / SETUP_HOOKS_ENTRY).exists():
+        log.info("No Ascend setup layer found — nothing to sync")
+        return ctx
+
     step = ctx.steps[ctx.current_step] if ctx.current_step < len(ctx.steps) else None
     if not step:
         return ctx
@@ -63,8 +80,7 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
     step_dir = WORKSPACE_DIR / STEPS_DIR / step_id
     step_dir.mkdir(parents=True, exist_ok=True)
 
-    # Upstream-range diff of setup.py — the AI's reference for what to
-    # port into setup_ascend.py.
+    # Upstream-range diff of setup.py — the AI's reference for what changed.
     setup_diff = run_git(
         ascend_path,
         "diff",
@@ -80,12 +96,16 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
     diff_path.write_text(setup_diff + "\n", encoding="utf-8")
 
     if config.skip_ai_analysis:
-        log.warning("SKIP_AI_ANALYSIS=true — skipping setup_ascend.py sync")
+        log.warning("SKIP_AI_ANALYSIS=true — skipping Ascend setup layer sync")
         return ctx
 
-    log.section("Sync setup_ascend.py with setup.py")
+    arch = "legacy" if legacy else "hooks"
+    target = SETUP_ASCEND_FILE if legacy else SETUP_HOOKS_PREFIX.rstrip("/")
+    log.section(f"Sync Ascend setup layer ({arch}) with setup.py")
+    python_exe = config.python_exe or os.getenv("PYTHON", "python3")
+
     for attempt in range(1, _MAX_SYNC_ATTEMPTS + 1):
-        log.step(attempt, _MAX_SYNC_ATTEMPTS, "AI setup_ascend.py sync")
+        log.step(attempt, _MAX_SYNC_ATTEMPTS, f"AI setup sync ({arch})")
         fix_dir = WORKSPACE_DIR / "fixes" / f"{step_id}-setup-sync-{attempt}"
         fix_dir.mkdir(parents=True, exist_ok=True)
         try:
@@ -102,6 +122,8 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
                     "triton_path": ctx.triton_ascend_path,
                     "reference_dir": "",
                     "mode": "setup_sync",
+                    "setup_arch": arch,
+                    "python_exe": python_exe,
                     "merge_mode": ctx.merge_mode,
                     "error_logs": str(diff_path),
                     "target_commit": ctx.target_commit,
@@ -114,25 +136,40 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
                 (result.step_summary or "")[:500],
             )
         except Exception as exc:
-            log.error(f"AI setup_ascend.py sync failed: {exc}")
+            log.error(f"AI setup sync failed: {exc}")
             continue
 
         modified = _diff_names(ascend_path)
-        illegal = sorted(f for f in modified if f != SETUP_ASCEND_FILE)
+        if legacy:
+            illegal = sorted(f for f in modified if f != SETUP_ASCEND_FILE)
+        else:
+            illegal = sorted(f for f in modified if not _is_hooks_file(f))
         if illegal:
             log.warning(
                 f"AI modified disallowed files during setup sync — reverting: {illegal}"
             )
             run_git_no_check(ascend_path, "checkout", "--", *illegal)
-        if SETUP_ASCEND_FILE in modified:
-            log.status(True, f"{SETUP_ASCEND_FILE} synced (attempt {attempt})")
+
+        synced = sorted(modified - set(illegal))
+        if synced:
+            log.status(True, f"Ascend setup layer synced: {', '.join(synced)}")
             return ctx
 
     log.warning(
-        f"{SETUP_ASCEND_FILE} was not updated after {_MAX_SYNC_ATTEMPTS} "
-        "attempts — the build may fail; the build-fix loop can repair it"
+        f"{target} was not updated after {_MAX_SYNC_ATTEMPTS} attempts "
+        "— the build may fail; the build-fix loop can repair it"
     )
     return ctx
+
+
+def _is_hooks_file(path: str) -> bool:
+    """Files the AI may edit in hooks mode.
+
+    ``setup.py`` is included only so the two hook calls can be re-anchored
+    if upstream moved the surrounding code; upstream build logic must never
+    be ported into setup.py.
+    """
+    return path == SETUP_FILE or path.startswith(SETUP_HOOKS_PREFIX)
 
 
 def _diff_names(ascend_path: Path) -> set[str]:

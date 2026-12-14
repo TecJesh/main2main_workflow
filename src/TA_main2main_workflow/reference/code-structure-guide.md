@@ -64,5 +64,11 @@ to likely triton-ascend files.
 | `include/triton/Dialect/` | `lib/Conversion/`, `lib/Target/Ascend/` | Dialect definitions |
 | `third_party/nvidia/` | `third_party/ascend/` | Backend structure |
 | `CMakeLists.txt` | `CMakeLists.txt`, `cmake/` | Build targets |
-| `setup.py` | `setup.py` | Python package config |
-| `setup_ascend.py` | `setup_ascend.py` | Ascend build entry — fork of setup.py, built via `python setup_ascend.py install`; keep in sync with upstream setup.py changes |
+| `setup.py` | `setup.py` | Python package config — in current TA branches setup.py is also the Ascend build entry (`python setup.py install`, hooks in `third_party/ascend/build/`) |
+| `setup_ascend.py` | — | Legacy Ascend build entry in older branches; removed from current branches |
+
+**Setup hooks (current branches).** `setup.py` only carries two hook calls —
+`_ascend_prepare()` near the top and `_ascend_activate()` before `setup(...)`.
+The Ascend-specific setup overrides live in `third_party/ascend/build/`
+(mainly `setup_patch.py`). When upstream `setup.py` changes, check that
+override layer against the diff (the workflow's `setup_sync` step does this).

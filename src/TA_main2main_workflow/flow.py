@@ -149,10 +149,11 @@ class TA_Main2MainFlow:
                     return UpgradeFailed
                 log.status(True, "Conflicts resolved")
 
-            # ── Step B2: Sync setup_ascend.py with setup.py ──────
-            # triton-ascend builds via `setup_ascend.py install`; upstream
-            # setup.py changes merged this step must be ported into
-            # setup_ascend.py (AI edits only setup_ascend.py).
+            # ── Step B2: Sync Ascend setup layer with setup.py ───
+            # Current branches keep Ascend setup logic in
+            # third_party/ascend/build/ (setup.py only has two hook calls);
+            # older branches keep it in setup_ascend.py.  When the merge
+            # changes setup.py, the AI checks/adapts that layer.
             with timed("setup-sync"):
                 ctx = sync_setup_ascend(ctx, self.config)
 
