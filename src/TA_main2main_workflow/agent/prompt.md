@@ -285,14 +285,65 @@ The active mode is: {mode}
 
 ── setup_sync mode ───────────────────────────────────────────────
 
-  Trigger: {mode} is "setup_sync" (this merge step changed setup.py —
-  upstream modifications must be ported into setup_ascend.py).
+  Trigger: {mode} is "setup_sync" (this merge step changed setup.py).
 
-  Context: triton-ascend builds with `python setup_ascend.py install`.
-  setup_ascend.py is the Ascend fork of setup.py — it starts from
-  upstream setup.py and adds Ascend-specific build logic.  When the
-  merged upstream code changes setup.py, setup_ascend.py must carry
-  the same changes WITHOUT losing its Ascend-specific parts.
+  The merged upstream setup.py must keep working with the Ascend setup
+  layer.  `setup_arch` tells you which architecture this branch uses:
+  {setup_arch} ("hooks" on current branches, "legacy" on older branches).
+
+  ── setup_arch == "hooks" (current branches) ──
+  setup.py carries ONLY two Ascend hook calls:
+    - `_ascend_prepare()` near the top of setup.py
+    - `_ascend_activate()` immediately before `setup(...)`
+  All Ascend-specific setup logic lives under
+  {ascend_path}/third_party/ascend/build/ — mainly `setup_patch.py`
+  (`prepare`, `activate`, `patch_module`, `_build_setup_kwargs`,
+  CMakeBuild overrides, LLVM package provisioning).  This override layer
+  depends on names and structures from setup.py and
+  python/build_helpers.py: `BackendInstaller`/`backends`, `CMakeBuild`,
+  `download_and_copy_dependencies`, `get_base_dir`, `check_env_flag`,
+  `get_triton_cache_path`, `is_offline_build`, `get_cmake_dir`,
+  `get_package_dirs`/`get_packages`/`get_entry_points`, the `setup(...)`
+  keyword arguments, and build_helpers'
+  `get_llvm_package_info`/`Package`/`BuildHelperArgs`.
+
+  Your task:
+    1. Read {step_dir}/setup_diff.txt — the upstream setup.py diff for
+       this step.
+    2. Read {ascend_path}/setup.py and every file under
+       {ascend_path}/third_party/ascend/build/.
+    3. Determine whether the upstream change invalidates the override
+       layer: renamed/removed globals, changed function signatures, moved
+       helper modules (e.g. python/build_helpers.py), changed build
+       command classes, changed setup() keyword arguments, new required
+       env vars, changed dependency lists, etc.
+    4. If (and only if) it does, apply the minimal adjustment under
+       third_party/ascend/build/ (usually setup_patch.py).  Keep the two
+       hook calls in setup.py intact; touch setup.py only if upstream
+       moved the code they anchor to, and never port upstream build
+       logic into setup.py.
+    5. Verify the hook layer still loads without a full compile:
+       `{python_exe} setup.py --version` in {ascend_path}.  If that
+       starts a real build, abort it and use
+       `{python_exe} -c "import third_party.ascend.build"` instead.
+    6. Write a short summary to {step_dir}/step_summary.md and list the
+       files you modified in {step_dir}/modified_files.txt.  Add an
+       "Ascend Backend Adaptation" entry (shared rule above): which
+       upstream setup.py change required which hook-layer adjustment.
+
+  Constraints:
+    - Only edit files under {ascend_path}/third_party/ascend/build/ and
+      {ascend_path}/setup.py.
+    - Edit existing tracked files only — do NOT create new files
+      (untracked files are not committed).
+    - If you determine NO adjustment is needed, make no edits and say so
+      in the summary.
+
+  ── setup_arch == "legacy" (older branches with setup_ascend.py) ──
+  Context: these branches build with `python setup_ascend.py install`;
+  setup_ascend.py is the Ascend fork of setup.py.  When the merged
+  upstream code changes setup.py, setup_ascend.py must carry the same
+  changes WITHOUT losing its Ascend-specific parts.
 
   Your task:
     1. Read {step_dir}/setup_diff.txt — the upstream diff of setup.py
@@ -668,7 +719,7 @@ The active mode is: {mode}
       - `python/triton_ascend/`   (Ascend Python bindings)
       - `lib/Target/Ascend/`      (Ascend LLVM backend)
       - `python/triton/`          (only if it contains Ascend conditionals)
-      - Other project files (CMakeLists.txt, setup.py, setup_ascend.py, etc.)
+      - Other project files (CMakeLists.txt, setup.py, etc.)
   - **NEVER keep triton-ascend's version of the LLVM pin file
     (`cmake/llvm-hash.txt`, or `cmake/llvm-info.json` in newer upstream code)
     in a merge conflict.** It must ALWAYS follow upstream triton. The LLVM version
@@ -678,11 +729,12 @@ The active mode is: {mode}
     unconditionally — do not preserve the triton-ascend side.
   - When unsure about an upstream change's impact, search the triton-ascend
     codebase for references to the changed symbol/file
-  - setup_ascend.py is the Ascend build entry (`python setup_ascend.py
-    install`) — the TA-side fork of setup.py. It MAY be modified when
-    fixing build errors, but it must carry the upstream setup.py changes
-    merged in this step (the workflow syncs it automatically; preserve
-    all Ascend-specific logic it contains).
+  - setup.py is the Ascend build entry (`python setup.py install`): it
+    imports the Ascend build hooks from `third_party/ascend/build/`
+    (prepare/activate). It MAY be modified when fixing build errors,
+    but preserve those Ascend hooks and any upstream setup.py changes
+    merged in this step. (Older branches used setup_ascend.py as the
+    entry; that file no longer exists on current branches.)
 
 ── ir_analyze_ops mode ────────────────────────────────────────────────
 

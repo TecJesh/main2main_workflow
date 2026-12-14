@@ -739,9 +739,10 @@ def _run_one_filecheck(
 def _find_triton_opt(ascend_path: Path, config: TAConfig) -> Path | None:
     """Locate the built triton-opt binary.
 
-    ``setup_ascend.py`` copies the CMake-built ``bin/triton-opt`` into
-    the build extdir (``build/lib.*/triton/_C/triton-opt``) and installs
-    it into the Python environment's ``triton/_C/`` package.  Tries the
+    The Ascend build hooks (``setup.py`` / ``third_party/ascend/build``)
+    copy the CMake-built ``bin/triton-opt`` into the build extdir
+    (``build/lib.*/triton/_C/triton-opt``) and install it into the Python
+    environment's ``triton/_C/`` package.  Tries the
     build tree first (newest), then the installed package via the same
     python used for the build, then PATH.
     """

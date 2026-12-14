@@ -77,7 +77,7 @@ _MODE_LABELS: dict[str, str] = {
     "ir_generate_patch": "IR PATCH GENERATION",
     "ir_patch_fix": "IR PATCH FIX",
     "ir_diagnose": "IR FAILURE DIAGNOSIS",
-    "setup_sync": "SETUP_ASCEND.PY SYNC",
+    "setup_sync": "ASCEND SETUP LAYER SYNC",
 }
 
 
