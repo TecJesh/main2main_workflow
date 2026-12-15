@@ -19,11 +19,22 @@ _REF = str(Path(__file__).parent.parent / "reference")
 
 def resolve_conflicts(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
     """AI-driven merge conflict resolution with retry loop."""
-    if config.skip_ai_analysis:
-        log.warning("SKIP_AI_ANALYSIS=true — cannot resolve conflicts")
-        return ctx
-
     ascend_path = Path(ctx.triton_ascend_path)
+    if config.skip_ai_analysis:
+        pending = [
+            f
+            for f in run_git(ascend_path, "diff", "--name-only", "--diff-filter=U")
+            .strip()
+            .splitlines()
+            if f
+        ]
+        if pending:
+            log.warning("SKIP_AI_ANALYSIS=true — cannot resolve conflicts")
+            return ctx
+        log.info(
+            "SKIP_AI_ANALYSIS=true — no unresolved conflicts; finalizing merge commit"
+        )
+
     step = ctx.steps[ctx.current_step] if ctx.current_step < len(ctx.steps) else None
     step_id = step["id"] if step else "step-0"
     step_dir = WORKSPACE_DIR / STEPS_DIR / step_id

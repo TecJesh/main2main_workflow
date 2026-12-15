@@ -79,7 +79,7 @@ Phase Push:          (可选) push + gh pr create
 | `TA_BASE_BRANCH` | 工作分支基准 | upstream_sync |
 | `TA_PR_BASE_BRANCH` | PR 目标分支 | upstream-sync |
 | `TA_LINE_BUDGET` | 每步骤最大变更行数 | 1000 |
-| `TA_RESUME` | 断点续传模式 | false |
+| `TA_RESUME` | 断点续跑：基于当前工作分支，通过检查点 + git/产物探测跳过已完成步骤与阶段，从断点继续执行（也可用 `--resume`） | false |
 
 ---
 

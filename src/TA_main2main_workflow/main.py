@@ -33,7 +33,9 @@ Environment variables:
   TA_TEST_COMMAND      — additional custom test command (default: none; runs after pytest ut)
   TA_SINGLE_STEP_MODE  — set to "true" for single-step mode (default: true)
   TA_WORK_BRANCH_BASE  — remote name for work branch base (default: upstream-ascend)
-  TA_RESUME            — set to "true" to resume from cached step outputs
+  TA_RESUME            — set to "true" to resume an interrupted run on the
+                         current work branch (checkpoint + git probes skip
+                         completed steps/phases; identical to --resume)
   TA_MERGE_MODE        — "upstream" (default) merges triton-upstream/main;
                          "ta_main" merges TA origin/main evolution back into
                          the work branch (conflicts favor incoming TA code,
@@ -113,6 +115,15 @@ def kickoff():
         default=None,
         help="Additional custom test command (runs after pytest ut)",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help=(
+            "Resume an interrupted run on the current work branch: probe "
+            "completed steps/phases and continue from the breakpoint "
+            "(same as TA_RESUME=true)"
+        ),
+    )
     args = parser.parse_args()
 
     config = TAConfig.from_env()
@@ -139,6 +150,8 @@ def kickoff():
         config.test_command = args.test_command
     if args.merge_mode:
         config.merge_mode = args.merge_mode
+    if args.resume:
+        config.resume = True
 
     _print_banner(config)
 
@@ -166,6 +179,7 @@ def _print_banner(config: TAConfig) -> None:
     log.key_value("AI Enabled", ai)
     log.key_value("Skip Build", str(config.skip_build))
     log.key_value("Skip Test", str(config.skip_e2e_test))
+    log.key_value("Resume", str(config.resume))
     if config.skip_ai_analysis:
         log.warning("SKIP_AI_ANALYSIS=true — AI will not be called!")
 

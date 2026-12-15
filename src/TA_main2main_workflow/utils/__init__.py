@@ -48,6 +48,7 @@ def get_base_branch_ref(remote: str = "origin") -> str:
 
 DETECT_FILE = "detect.json"
 STEPS_FILE = "steps.json"
+RESUME_STATE_FILE = "resume_state.json"
 BUILD_LOG_FILE = "build.log"
 BUILD_RESULT_FILE = "build_result.json"
 TEST_RESULT_FILE = "test_result.json"

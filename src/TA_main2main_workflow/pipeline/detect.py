@@ -31,18 +31,47 @@ def run_detect(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
     """
     detect_file = WORKSPACE_DIR / DETECT_FILE
     if config.resume and detect_file.exists():
-        log.info("Resume: detect.json exists, skipping detect")
-        data = json.loads(detect_file.read_text(encoding="utf-8"))
-        return ctx.copy_with(
-            merge_base=data["merge_base"],
-            target_commit=data["target_commit"],
-            upstream_commits=data.get("upstream_commits", []),
-            upstream_commits_count=data["upstream_commits_count"],
-            changed_files_count=data.get("changed_files_count", 0),
-            changed_lines_total=data.get("changed_lines", 0),
-            has_new_commits=True,
-            ascend_head=data.get("ascend_head", ""),
-        )
+        try:
+            data = json.loads(detect_file.read_text(encoding="utf-8"))
+        except Exception:
+            data = None
+        mismatch = []
+        if data:
+            if (
+                ctx.target_commit
+                and data.get("target_commit")
+                and data["target_commit"] != ctx.target_commit
+            ):
+                mismatch.append("target_commit")
+            if (
+                ctx.ascend_head
+                and data.get("ascend_head")
+                and data["ascend_head"] != ctx.ascend_head
+            ):
+                mismatch.append("ascend_head")
+        if data and not mismatch:
+            log.info("Resume: detect.json exists, skipping detect")
+            has_new = data.get("has_new_commits")
+            if has_new is None:
+                has_new = (
+                    data.get("upstream_commits_count", 0) > 0
+                    and data.get("merge_base") != data.get("target_commit")
+                )
+            return ctx.copy_with(
+                merge_base=data["merge_base"],
+                target_commit=data["target_commit"],
+                upstream_commits=data.get("upstream_commits", []),
+                upstream_commits_count=data["upstream_commits_count"],
+                changed_files_count=data.get("changed_files_count", 0),
+                changed_lines_total=data.get("changed_lines", 0),
+                has_new_commits=bool(has_new),
+                ascend_head=data.get("ascend_head", ""),
+            )
+        if mismatch:
+            log.warning(
+                "Resume: detect.json does not match current run "
+                f"({', '.join(mismatch)}) — recomputing detect"
+            )
 
     return _detect_commits(ctx, config)
 
@@ -97,6 +126,7 @@ def _detect_commits(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
         "changed_lines": changed_lines_total,
         "changed_files": changed_files,
         "changed_files_count": len(changed_files),
+        "has_new_commits": has_new,
     }
 
     # Write detect.json

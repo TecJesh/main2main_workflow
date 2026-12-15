@@ -143,7 +143,7 @@ Layer 3: 实际验证
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `TA_SINGLE_STEP_MODE` | `true` | 单步模式 |
-| `TA_RESUME` | `false` | 从缓存恢复（跳过已完成的步骤） |
+| `TA_RESUME` | `false` | 断点续跑（基于当前工作分支；检查点+git探测跳过已完成步骤/阶段，从断点继续） |
 | `PYTHON` | `python3` | Python 解释器 |
 | `CONDA_ENV` | `ta-upgrade` | Conda 环境名 |
 | `TA_MAIN2MAIN_WORKSPACE` | `./workspace` | 工作区目录 |
@@ -162,4 +162,5 @@ ta-kickoff [选项]
   --test-procs N                并行测试数
   --extra-test-dirs DIRS        额外测试目录（逗号分隔）
   --test-command CMD            自定义测试命令
+  --resume                      断点续跑（等价于 TA_RESUME=true）
 ```

@@ -46,25 +46,30 @@ def merge_upstream_commit(ctx: WorkflowContext, config: TAConfig) -> WorkflowCon
     if config.resume and result_file.exists():
         log.info(f"Resume: {_MERGE_RESULT} exists, skipping merge")
         mr = json.loads(result_file.read_text(encoding="utf-8"))
+        current_branch = run_git(ascend_path, "branch", "--show-current").strip()
         return ctx.copy_with(
             merge_has_conflicts=mr.get("has_conflicts", False),
             conflict_files=mr.get("conflict_files", []),
+            work_branch=ctx.work_branch or current_branch,
         )
 
     # ── Step 0: Create work branch ──────────────────────────────────
-    if ctx.current_step == 0:
+    if ctx.current_step == 0 and not config.resume:
         _create_work_branch(ascend_path, config)
         work_branch = run_git(ascend_path, "branch", "--show-current").strip()
         ctx = ctx.copy_with(work_branch=work_branch)
         log.info(f"Work branch: {work_branch}")
     else:
-        # Ensure we're on the work branch
+        # Ensure we're on the work branch (on resume the work branch
+        # already exists and is checked out by prepare).
         current_branch = run_git(ascend_path, "branch", "--show-current").strip()
         if ctx.work_branch and current_branch != ctx.work_branch:
             log.warning(
                 f"Expected '{ctx.work_branch}' but on '{current_branch}' — switching"
             )
             run_git(ascend_path, "checkout", ctx.work_branch)
+        elif not ctx.work_branch and current_branch:
+            ctx = ctx.copy_with(work_branch=current_branch)
 
     # ── Do the merge ────────────────────────────────────────────────
     # ta_main mode: resolve text conflicts in favor of the incoming

@@ -45,7 +45,7 @@ class TAConfig:
     test_procs: int = 16
 
     # ── Skip flags ────────────────────────────────────────────────────────
-    resume: bool = False  # skip steps whose output already exists
+    resume: bool = False  # resume interrupted run via checkpoint + git probes
     skip_ai_analysis: bool = False
     skip_build: bool = False
     skip_e2e_test: bool = False
