@@ -116,12 +116,40 @@ class AIResult(BaseModel):
 # ── main entry point ─────────────────────────────────────────────────────────
 
 
+def _enrich_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Inject best-effort version/patch/reference context into prompt inputs."""
+    enriched = dict(inputs)
+    if not enriched.get("reference_dir"):
+        enriched["reference_dir"] = str(
+            (Path(__file__).resolve().parent.parent / "reference")
+        )
+    ascend_path = enriched.get("ascend_path")
+    if not ascend_path:
+        return enriched
+    try:
+        from TA_main2main_workflow.utils.version_info import (
+            detect_version_context,
+        )
+
+        llvm_project = enriched.get("llvm_project_path") or os.getenv(
+            "LLVM_PROJECT_PATH", ""
+        )
+        ctx = detect_version_context(ascend_path, llvm_project)
+        for key, value in ctx.items():
+            if not enriched.get(key):
+                enriched[key] = value
+    except Exception:
+        pass
+    return enriched
+
+
 def run_opencode_adapter(inputs: dict[str, Any]) -> AIResult:
     """Run the AI adapter for conflict resolution or test fixing.
 
     Auto-detects available backend (opencode or claude) and streams
     all output to the local console.
     """
+    inputs = _enrich_inputs(inputs)
     backend = _detect_backend()
     mode = inputs.get("mode", "unknown")
     step_id = inputs.get("step_id", "?")

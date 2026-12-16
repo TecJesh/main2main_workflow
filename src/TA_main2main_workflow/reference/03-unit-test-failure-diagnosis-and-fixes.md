@@ -49,6 +49,7 @@ All 2090 existing functional regression tests:
 | **测试用例膨胀** | CI 超时 | ⭐ | 低 |
 | **重复测试代码** | 测试运行两次 | ⭐ | 低 |
 | **负 memref offset / test_neg_index** | `expected offsets to be non-negative` | ⭐⭐ | 中 |
+| **上游 Op 数据类型支持变更** | 某 dtype 不再被支持 / verifier 报错 | ⭐⭐ | 低 |
 
 ### 2.2 标准诊断流程
 
@@ -72,6 +73,14 @@ git log --oneline 577a2d2b..783789c --grep="fix.*test\|test.*fix" -- <测试文�
 ---
 
 ## 3. 典型失败案例详解
+
+> 说明：3.1–3.8 记录的是历史人工升级案例，仍适用于真实后端/API 适配参考；
+> 在自动同步 workflow 中，若失败来自 Ascend UT 仍使用上游已移除的 op/参数/dtype，
+> 优先按 3.9/3.10 精确 skip 并写明原因，不要写兼容性代码。历史案例中若需修改上游
+> 路径（除 `third_party/ascend/`、`python/triton/extension/`、
+> `python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`、
+> `setup.py` 外），改动必须写入 TA source patch，不能留下
+> 直接源码修改。
 
 ### 3.1 案例 1: `tl.load` 缺少 `other` 参数导致掩码区域值不正确
 
@@ -393,6 +402,170 @@ retOffset = maxsi(constant(-6), constant(0));  // → 0
 
 ---
 
+### 3.9 案例 9: 上游 Op 数据类型支持变更（精确 skip 受影响的 dtype 用例）
+
+**错误表现:**
+
+上游合并后，Ascend 测试用例在某个 dtype 上编译失败、verifier 报错或类型检查失败，例如：
+
+```text
+error: unsupported dtype for <op>: <dtype>
+TypeError / MLIR type error while building <op> for dtype=<dtype>
+```
+
+同一测试文件的其他 dtype 参数可能全部正常。
+
+**根因分析:**
+
+社区上游调整了某个 Op 支持的数据类型集合：原本支持的 dtype 被移除或收紧
+（verifier / type inference / builder / Op 定义不再接受该 dtype），而
+`third_party/ascend/unittest/` 里的测试仍使用这些 dtype，于是用例失败。
+这属于上游有意的能力边界变化，不是 Ascend 后端实现 bug。
+
+**正确处理策略: 只 skip 受影响的 dtype 用例并说明原因，不要写兼容性代码**
+
+- **禁止**在 Ascend 后端或上游源码中写兼容性代码去“恢复/模拟/绕过”已移除的
+  dtype（例如偷偷把不支持的 dtype cast 成其他类型、放宽上游类型检查、
+  加回旧 dtype 分支、修改测试 helper 伪造支持等）。
+- **不要删除测试用例，也不要因为单个 dtype 跳过整条测试函数**；其他仍受支持的
+  dtype 必须继续执行。
+- 在参数化中只给受影响的 dtype 参数加 skip（`pytest.param(..., marks=...)`
+  是推荐写法）：
+
+```python
+@pytest.mark.parametrize("dtype", [
+    "float16",
+    "float32",
+    pytest.param(
+        "int64",
+        marks=pytest.mark.skip(
+            reason="upstream removed int64 support for <op> (<upstream "
+                   "commit SHA/subject>) — Ascend UT dtype case skipped, "
+                   "manual adaptation required"
+        ),
+    ),
+])
+def test_my_op(dtype):
+    ...
+```
+
+- 如果测试体内部循环/遍历 dtype 列表，只跳过不支持的 dtype 并说明原因，
+  或拆成参数化；不要跳过整个测试函数：
+
+```python
+for dtype in dtypes:
+    if dtype in UNSUPPORTED_DTYPES:
+        pytest.skip(
+            reason="upstream removed <dtype> support for <op> "
+                   "(<upstream commit>) — skipped pending adaptation"
+        )
+    ...
+```
+
+- skip reason 必须写明：op/API 名、不支持的 dtype、上游变更（commit SHA 或
+  subject，已知时）、以及“上游移除/收紧了该 dtype 支持，待人工适配”。
+- skip 标记只能加在 `third_party/ascend/unittest/` 下的测试文件中；保留原有
+  装饰器以及受支持 dtype 的测试体和断言不变。
+- 在 `{step_dir}/step_summary.md`（工作流中为当前步骤目录）的
+  `Known Issues / Skipped Tests` 标题下记录每个被跳过的 dtype 用例：
+  node id、文件路径、dtype、op、skip reason；report 模式会汇总进 PR 描述。
+  若同一步还有 Ascend 后端适配，照常写入 `Ascend Backend Adaptation`。
+
+**与真实 Ascend bug 的区分:**
+
+如果上游仍然支持该 dtype，只是 Ascend 侧实现/编译有 bug，则按正常流程修复
+Ascend 后端，不要 skip。只有确认上游有意移除/收紧该 dtype 支持时才使用本策略。
+
+---
+
+### 3.10 案例 10: 上游删除 Op / 参数变更导致测试报错（先 skip 受影响用例，不写兼容代码）
+
+**错误表现:**
+
+上游合并后，Ascend 测试用例仍调用已被删除/重命名/合并的 op，或仍使用已移除/
+改名的参数/签名，导致测试报错，例如：
+
+```text
+TypeError: <api>() got an unexpected keyword argument '<removed_param>'
+AttributeError: module 'triton.language' has no attribute '<removed_op>'
+error: unknown op '<removed_op>' / invalid argument '<old_param>'
+```
+
+同一测试文件中未使用旧 op/旧参数的用例可能全部正常。
+
+**根因分析:**
+
+社区上游重构了 op 或 API：删除/重命名/合并了某个 op，或修改了 op/API 的参数
+（移除/重命名关键词参数、修改签名/属性）。Ascend 测试用例（pytest UT / lit
+测试）仍按旧接口调用，因而失败。这类失败是上游接口变化导致测试用例过期，不应
+通过写兼容性代码让旧调用继续“看起来能用”。
+
+> 注：本文档 3.1/3.2/3.3 记录的是历史人工适配做法；在自动同步 workflow 中，只要
+> 失败发生在 `third_party/ascend/unittest/` 且根因是上游删除 op / 参数变更，
+> 应**先 skip 受影响的测试用例并写明原因**，不要添加兼容 alias/重载/默认值垫片。
+> 真实后端/API 适配仍可参考上述历史案例。
+
+**正确处理策略: 先 skip 受影响的测试用例，不要写兼容性代码**
+
+- **禁止**在 Ascend 后端、上游源码或测试 helper 中写兼容性代码来保留旧 op 名或
+  旧参数：例如添加旧名称 alias Op、兼容重载/默认参数垫片、`try/except TypeError`
+  忽略参数、放宽 parser/verifier 接受旧格式等。
+- **不要删除测试用例**；只跳过受影响的用例/参数，其他正常用例保持执行：
+
+```python
+# 整个测试函数都使用被删除的 op 或旧参数：跳过该测试函数
+@pytest.mark.skip(
+    reason="upstream removed/renamed <op> or parameter <param> "
+           "(<upstream commit/SHA>) — Ascend UT case skipped, "
+           "manual adaptation required"
+)
+def test_old_api_case():
+    ...
+```
+
+```python
+# 只有部分参数化用例触发：只跳过受影响的参数
+@pytest.mark.parametrize("mode", [
+    "new_mode",
+    pytest.param(
+        "removed_mode",
+        marks=pytest.mark.skip(
+            reason="upstream removed parameter/value <param> for <op> "
+                   "(<upstream commit/SHA>) — Ascend UT case skipped "
+                   "pending manual adaptation"
+        ),
+    ),
+])
+def test_my_op(mode):
+    ...
+```
+
+- 测试体内部循环/遍历 op 或参数列表时，用 `pytest.skip(...)` 只跳过受影响的
+  条目，不跳过整条测试。
+- skip reason 必须写明：被删除/改名的 op，或变更的参数名/旧调用方式、上游变更
+  （commit SHA 或 subject，已知时）、以及“上游移除/变更该接口，待人工适配”。
+- skip 标记只能加在 `third_party/ascend/unittest/` 下的测试文件；保留原有装饰器
+  以及未受影响用例的测试体和断言。
+- 在 `step_summary.md` 的 `Known Issues / Skipped Tests` 标题下记录每个被跳过
+  用例：node id、文件路径、涉及的 op/参数、skip reason；report 模式会汇总进
+  PR 描述。若同一步还有 Ascend 后端代码适配，照常写入
+  `Ascend Backend Adaptation`。
+
+**与其他策略的关系:**
+
+- 若上游删除的是前端 `.td` 中的 TritonOp，且 **Ascend 后端仍在引用、构建失败**：
+  仍按 [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md)
+  保留后端 + 恢复 op 到 TA source patch；受影响的测试用例按本节格式 skip 并写明
+  原因。
+- 若上游 API/签名变更导致 **Ascend 后端编译错误**：后端调用处按正常策略适配
+  （见 [04-ir-compatibility-and-backend-adaptation.md](./04-ir-compatibility-and-backend-adaptation.md)
+  §7）；本节只覆盖仍使用旧 op/旧参数的 Ascend UT 用例。
+- 本策略不适用于 `ir_generate_patch` / `ir_patch_fix` 模式（这些模式的目标是
+  生成 LLVM 侧向后兼容 IR patch）。
+- 若上游仍保留该 op/参数，只是 Ascend 侧实现有 bug，则正常修复，不要 skip。
+
+---
+
 ## 4. 升级后常见测试问题检查清单
 
 ### 4.1 API 变更检查
@@ -435,6 +608,36 @@ grep -r "@simd_simt_910_95_only\|is_compile_on_910_95" \
     third_party/ascend/unittest/pytest_ut/
 ```
 
+### 4.5 上游 Op 数据类型支持矩阵检查
+
+上游 Op 数据类型支持变化导致失败时，确认是“上游移除/收紧 dtype 支持”而不是
+Ascend 后端 bug；确认后在测试中只 skip 受影响的 dtype 用例并写明 op/dtype/
+上游变更原因，不要添加兼容性代码去兼容已移除的 dtype：
+
+```bash
+# 查找测试中仍使用的 dtype 参数
+grep -rn "parametrize.*dtype" third_party/ascend/unittest/pytest_ut/ | head
+# 对比上游 Op 类型检查 / verifier 的 dtype 支持变化
+git log -p <base>..<target> -- include/triton/ lib/Dialect/Triton/ \
+    python/triton/language/
+```
+
+### 4.6 上游 Op 删除 / 参数变更检查
+
+上游删除/重命名 op 或修改参数导致测试报错时，确认受影响测试用例后**先 skip
+这些用例并说明原因**，不要添加兼容性 alias/重载/垫片；若只是 Ascend 后端编译
+调用处不匹配，则按正常策略适配后端。排查命令：
+
+```bash
+# 在测试中搜索旧 op / 旧参数
+grep -rn "old_param\|removed_op" third_party/ascend/unittest/
+# 查看上游 op 定义 / Python API 的删除与签名变更
+git log -p <base>..<target> -- include/triton/Dialect/Triton/ \
+    python/triton/language/
+# 查看前端 op 是否被上游删除（.td）
+git log -p <base>..<target> -- 'include/triton/Dialect/Triton/IR/*.td'
+```
+
 ---
 
 ## 5. 添加新测试的最佳实践
@@ -451,11 +654,17 @@ third_party/ascend/unittest/pytest_ut/
 
 ### 5.2 跳过测试的规范格式
 
+**通用原则**：被跳过的用例保留不删除（便于后续复用/恢复）；`reason` 必须与真实报错
+文案或上游变更一致，避免空泛的 `"not supported"`；只 skip 受影响的用例/参数，并在
+`step_summary.md` 的 `Known Issues / Skipped Tests` 记录。
+
 ```python
 import pytest
 
-# 临时跳过（需要后续修复）
-@pytest.mark.skip(reason="not supported after NPUIR update, will fix later")
+# 临时跳过（reason 写真实报错/上游变更，便于后续恢复）
+@pytest.mark.skip(
+    reason="not supported after NPUIR update: <actual error/commit> — will fix later"
+)
 
 # 条件跳过（特定平台不支持）
 @pytest.mark.skipif(not is_compile_on_910_95, reason="only support A5 platform")
@@ -474,6 +683,43 @@ import pytest
            "via TA source patch — manual adaptation required"
 )
 ```
+
+上游 Op 数据类型支持变化（原本支持的 dtype 被移除/收紧，Ascend 用例仍在使用）
+时，**只 skip 受影响的 dtype 参数**，不要写兼容性代码、不要跳过整条测试：
+
+```python
+@pytest.mark.parametrize("dtype", [
+    "float16",
+    "float32",
+    pytest.param(
+        "int64",
+        marks=pytest.mark.skip(
+            reason="upstream removed int64 support for <op> (<commit>) — "
+                   "Ascend UT dtype case skipped pending adaptation"
+        ),
+    ),
+])
+def test_my_op(dtype):
+    ...
+```
+
+skip reason 必须包含 op/API 名、不支持的 dtype、上游变更（commit SHA/subject）
+及“待人工适配”；同时写入 `step_summary.md` 的 `Known Issues / Skipped Tests`。
+
+上游删除/重命名 op 或修改 op/API 参数导致 Ascend 测试报错时，**先 skip 受影响
+的测试用例**（只 skip 用到旧 op/旧参数的用例或参数），不要写兼容性代码：
+
+```python
+@pytest.mark.skip(
+    reason="upstream removed/renamed <op> or parameter <param> (<commit>) — "
+           "Ascend UT case skipped, manual adaptation required"
+)
+def test_old_api_case():
+    ...
+```
+
+skip reason 必须包含 op/参数名、上游变更（commit SHA/subject）及“待人工适配”；
+同时写入 `step_summary.md` 的 `Known Issues / Skipped Tests`。
 
 ### 5.3 测试参数化
 

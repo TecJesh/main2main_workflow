@@ -65,10 +65,11 @@ Common code-bug mechanisms in Triton-Ascend:
 - `TypeError` → upstream changed a function/method signature
 - `NotImplementedError` → new abstract method on a base class that Ascend overrides
 - CMake/build errors → upstream changed build configuration, CMake variables, or file locations
-- Compilation errors in `lib/Target/Ascend/` → upstream changed C++ interfaces that Ascend backend implements
+- Compilation errors in `third_party/ascend/` → upstream changed C++ interfaces that Ascend backend implements
 - **LLVM/MLIR API changes** → the most common cause of build errors. When
   upstream bumps its pinned LLVM (`cmake/llvm-hash.txt` or `cmake/llvm-info.json`), the Ascend backend
-  (`lib/Target/Ascend/`, `third_party/ascend/`) must match the new API. For the
+  (`third_party/ascend/`) must match the new API; if an upstream file must change,
+  write it into the TA source patch. For the
   full diagnosis flow, API change table, and fix patterns, see
   `reference/02-llvm-version-adaptation-and-compile-fixes.md`.
   Never modify files under `third_party/nvidia/` or `third_party/amd/`.
@@ -104,10 +105,17 @@ Apply the smallest triton-ascend change that restores compatibility:
 
 - Update imports when upstream moves modules
 - Update function signatures when upstream changes APIs
-- Update CMakeLists.txt when build configuration changes
+- Update CMake in `third_party/ascend/build/` (or TA source patch), not upstream `CMakeLists.txt` directly
 - Implement new required interface methods with Ascend-appropriate behavior
-- Preserve all Ascend-specific code paths (triton_ascend/, third_party/ascend/, lib/Target/Ascend/)
-- Do not modify upstream triton code (python/triton/) unless it contains Ascend-specific changes
+- Directly editable paths are ONLY: `third_party/ascend/`,
+  `python/triton/extension/`, `python/triton/runtime/code_cache.py`,
+  `python/triton/runtime/libentry.py`, and `setup.py`.
+- All other upstream paths (`python/triton/` rest, `lib/`, `include/`, `bin/`,
+  `python/src/`, `CMakeLists.txt`, etc.) must NOT be edited directly. If a file
+  is in `patch_touched_parent` / `op_restore_files.txt`, edits are regenerated
+  into the TA source patch and the source is restored; otherwise put the change
+  into the TA source patch file(s) or implement it under `third_party/ascend/`.
+  See `07-sync-code-constraints.md`.
 
 Do not run tests, build commands, or import triton/triton-ascend. Those checks
 happen outside the AI step.

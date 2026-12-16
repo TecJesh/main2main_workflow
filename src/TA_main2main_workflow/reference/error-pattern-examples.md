@@ -22,7 +22,10 @@ from triton.new.path import SomeClass
 ```
 
 Check for all references to the old import path in triton-ascend code
-(`python/triton_ascend/`, `lib/Target/Ascend/`, `third_party/ascend/`).
+(`third_party/ascend/`, plus allowed direct-edit paths
+`python/triton/extension/`, `python/triton/runtime/code_cache.py`,
+`python/triton/runtime/libentry.py`, and `setup.py`).
+Other upstream paths must be changed via TA source patches, not direct edits.
 
 ---
 
@@ -63,7 +66,7 @@ the Ascend backend implements.
 
 **Fix:** Implement the new method in the Ascend backend class:
 ```cpp
-// In lib/Target/Ascend/ or python/triton_ascend/
+// In third_party/ascend/
 ReturnType newMethod(ParamType param) override {
     // Ascend-appropriate implementation
 }
@@ -87,7 +90,7 @@ moved source files, or changed compiler requirements.
 
 ## C++ Interface Change
 
-**Error:** Compilation error in `lib/Target/Ascend/` or `lib/Conversion/` —
+**Error:** Compilation error in `third_party/ascend/` —
 undefined reference, virtual function override mismatch, type mismatch
 
 **Cause:** Upstream changed a C++ interface that the Ascend backend implements
@@ -111,7 +114,7 @@ or `error: unknown type name 'ToBufferOp'`
 **Fix — when compiler cannot find ToBufferOp (→ use ToMemrefOp):**
 ```bash
 # Find all references
-grep -rn "ToBufferOp" third_party/ascend/ lib/Target/Ascend/ \
+grep -rn "ToBufferOp" third_party/ascend/ \
   --include="*.cpp" --include="*.h"
 ```
 Replace all `bufferization::ToBufferOp` with `bufferization::ToMemrefOp`.
@@ -136,9 +139,10 @@ backend-specific pass registration error
 
 **Cause:** Upstream changed how backends are registered or discovered.
 
-**Fix:** Update the Ascend backend registration code (typically in
-`python/triton_ascend/__init__.py` or C++ backend registration in
-`lib/Target/Ascend/`) to match the new registration pattern.
+**Fix:** Update the Ascend backend registration code under
+`third_party/ascend/` to match the new registration pattern; if an upstream
+registration file must change, write it into the TA source patch instead of
+editing the upstream file directly.
 
 ---
 

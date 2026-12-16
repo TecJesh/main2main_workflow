@@ -5,6 +5,15 @@ to likely triton-ascend files.
 
 ---
 
+> **Upstream path constraint (see `07-sync-code-constraints.md`)**: except
+> `third_party/ascend/`, upstream paths may NOT be edited directly. Only
+> `python/triton/extension/`, `python/triton/runtime/code_cache.py`,
+> `python/triton/runtime/libentry.py`, and `setup.py` are direct-edit
+> exceptions. Other upstream changes are carried by
+> `triton-ascend-<ver>.patch` / `triton-ascend-dev-<ver>.patch` (applied by
+> `setup_patch.py` at build time); files in `patch_touched_parent` /
+> `op_restore_files.txt` are regenerated into patches and restored.
+
 ## Triton Key Areas
 
 1. **Triton Language Frontend** (`python/triton/`)
@@ -14,7 +23,7 @@ to likely triton-ascend files.
 2. **Triton Compiler** (`lib/`)
    - Core compilation pipeline: `lib/Conversion/`, `lib/Dialect/`, `lib/Analysis/`
    - Target-specific backends: `lib/Target/`
-   - Ascend backend: `lib/Target/Ascend/`
+   - Ascend backend: `third_party/ascend/` (patch-managed upstream `lib/`/`include/` files are not direct-edit targets)
 
 3. **C++ Public Headers** (`include/triton/`)
    - Dialect definitions, conversion passes, target interfaces
@@ -34,13 +43,10 @@ to likely triton-ascend files.
 
 | Component | Path |
 |-----------|------|
-| Ascend backend registration | `python/triton_ascend/__init__.py` |
-| Ascend runtime | `python/triton_ascend/runtime.py` |
-| Ascend device utils | `python/triton_ascend/utils.py` |
-| Ascend C extension bindings | `python/triton/extension/` |
-| Ascend runtime entry glue | `python/triton/runtime/libentry.py` |
-| Ascend target implementation | `lib/Target/Ascend/` |
-| Ascend NPU backend (C++) | `third_party/ascend/` |
+| Ascend C extension bindings (direct-edit allowed) | `python/triton/extension/` |
+| Ascend runtime cache adapter (direct-edit allowed) | `python/triton/runtime/code_cache.py` |
+| Ascend runtime entry glue (direct-edit allowed) | `python/triton/runtime/libentry.py` |
+| Ascend NPU backend (C++), build, tests, patches | `third_party/ascend/` |
 | Ascend kernel library | `third_party/ascend/kernels/` |
 | Ascend unit tests (pytest) | `third_party/ascend/unittest/pytest_ut/` |
 | Top-level CMake | `CMakeLists.txt` |
@@ -52,19 +58,15 @@ to likely triton-ascend files.
 
 | Upstream Triton path | Triton-Ascend path(s) | What to check |
 |:---|:---|:---|
-| `python/triton/runtime/jit.py` (kernel launch, cache, autotuning) | `python/triton/extension/`, `python/triton/runtime/libentry.py` | Kernel launch, device binding, runtime cache |
-| `python/triton/__init__.py` | `python/triton_ascend/__init__.py` | Backend registration |
-| `python/triton/runtime/` | `python/triton_ascend/runtime.py` | Device driver, memory |
-| `python/triton/compiler/` | `python/triton_ascend/` | Compilation flags |
-| `python/triton/language/` | `python/triton_ascend/`, `third_party/ascend/kernels/` | Language builtins |
-| `lib/Target/NVPTX/` | `lib/Target/Ascend/` | Code generation patterns |
-| `lib/Conversion/` | `lib/Conversion/`, `lib/Target/Ascend/` | Dialect conversion |
-| `lib/Dialect/` | `lib/Target/Ascend/` | Triton dialect ops |
-| `include/triton/Target/` | `lib/Target/Ascend/` | Target interface |
-| `include/triton/Dialect/` | `lib/Conversion/`, `lib/Target/Ascend/` | Dialect definitions |
-| `third_party/nvidia/` | `third_party/ascend/` | Backend structure |
-| `CMakeLists.txt` | `CMakeLists.txt`, `cmake/` | Build targets |
-| `setup.py` | `setup.py` | Python package config — in current TA branches setup.py is also the Ascend build entry (`python setup.py install`, hooks in `third_party/ascend/build/`) |
+| `python/triton/runtime/jit.py` (kernel launch, cache, autotuning) | `python/triton/extension/`, `python/triton/runtime/code_cache.py`, `python/triton/runtime/libentry.py`; other changes via TA source patch | Kernel launch, device binding, runtime cache |
+| `python/triton/__init__.py` | `third_party/ascend/` overrides or TA source patch | Backend registration |
+| `python/triton/runtime/` | `python/triton/runtime/code_cache.py`, `python/triton/runtime/libentry.py` (allowed), other files via TA source patch / `third_party/ascend/` | Device driver, cache |
+| `python/triton/compiler/` | TA source patch / `third_party/ascend/` | Compilation flags |
+| `python/triton/language/` | TA source patch / `third_party/ascend/` | Language builtins |
+| `lib/` / `include/triton/` | TA source patch / `third_party/ascend/` (no direct upstream edits) | Dialect / codegen / headers |
+| `third_party/nvidia/` | `third_party/ascend/` (never modify vendor dirs) | Backend structure |
+| `CMakeLists.txt` | TA source patch / `third_party/ascend/build/` | Build targets |
+| `setup.py` | `setup.py` | Directly editable Ascend build entry (`python setup.py install`, hooks in `third_party/ascend/build/`); preserve hooks + upstream changes |
 | `setup_ascend.py` | — | Legacy Ascend build entry in older branches; removed from current branches |
 
 **Setup hooks (current branches).** `setup.py` only carries two hook calls —

@@ -18,9 +18,13 @@ from TA_main2main_workflow.utils.git import run_git, run_git_no_check
 from TA_main2main_workflow.utils.submodule import SUBMODULE_DIR
 from TA_main2main_workflow.utils import STEPS_DIR, WORKSPACE_DIR
 from TA_main2main_workflow.pipeline.pre_ci import cleanup_temp_files
-from TA_main2main_workflow.pipeline.ta_patch import exclude_patch_files_from_index
+from TA_main2main_workflow.pipeline.ta_patch import (
+    exclude_patch_files_from_index,
+    stage_managed_source_patches,
+)
 
 log = get_logger(__name__)
+_REF = str(Path(__file__).parent.parent / "reference")
 
 
 def commit_step(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
@@ -134,7 +138,7 @@ def run_commit_plan(ctx: WorkflowContext, config: TAConfig) -> None:
                 "conflict_dir": "",
                 "ascend_path": str(ascend_path),
                 "triton_path": ctx.triton_ascend_path,
-                "reference_dir": "",
+                "reference_dir": _REF,
                 "mode": "commit_plan",
                 "error_logs": json.dumps(
                     {
@@ -147,6 +151,7 @@ def run_commit_plan(ctx: WorkflowContext, config: TAConfig) -> None:
                 ),
                 "target_commit": ctx.target_commit,
                 "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",
+                "llvm_project_path": str(config.llvm_project),
                 "ascend_npu_ir_fix": "false",
                 "ascend_npu_ir_compat_ref": "",
             }
@@ -201,7 +206,12 @@ def stage_changes(
                 f"{sorted(set(dropped))}"
             )
         if filtered:
-            run_git(ascend_path, "add", "--", *filtered)
+            existing = [f for f in filtered if (ascend_path / f).exists()]
+            deleted = [f for f in filtered if f not in existing]
+            if existing:
+                run_git(ascend_path, "add", "--", *existing)
+            if deleted:
+                run_git_no_check(ascend_path, "add", "-u", "--", *deleted)
             staged = set(
                 run_git(ascend_path, "diff", "--cached", "--name-only").split()
             )
@@ -213,12 +223,15 @@ def stage_changes(
                 log.warning(
                     f"Dropped patch-touched file(s) from whitelist: {sorted(banned)}"
                 )
+        stage_managed_source_patches(ascend_path)
         return bool(run_git(ascend_path, "diff", "--cached", "--name-only").strip())
 
     # Fallback: stage tracked changes only (never untracked files —
     # runtime artifacts like fusion_result.json must not enter commits),
-    # then unstage patch-touched changes.
+    # then unstage patch-touched changes.  Managed source patch files
+    # (including renamed/new patch files) are a deliberate exception.
     run_git(ascend_path, "add", "-u")
+    stage_managed_source_patches(ascend_path)
     exclude_patch_files_from_index(ascend_path, touched_parent, touched_submodule)
     return bool(run_git(ascend_path, "diff", "--cached", "--name-only").strip())
 

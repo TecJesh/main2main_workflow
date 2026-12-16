@@ -1,5 +1,12 @@
 # IR Patch Generation Guide — LLVM Backward Compatibility
 
+> Scope: this guide is for `ir_generate_patch` / `ir_patch_fix` (TA-side LLVM
+> backward-compatible IR patches). For normal conflict/fix work where upstream
+> removed an op/parameter/dtype and Ascend UT cases still use it, follow
+> `03-unit-test-failure-diagnosis-and-fixes.md` and
+> `07-sync-code-constraints.md` (skip affected cases with real reasons; do not
+> add compatibility aliases/shims for old calls in Ascend backend or tests).
+
 Use this guide during IR patch generation (mode: `ir_generate_patch`). The goal is to produce `.patch` files that modify TA-side LLVM so it generates IR compatible with the **unmodified** AscendNPU-IR (BishengIR).
 
 ---

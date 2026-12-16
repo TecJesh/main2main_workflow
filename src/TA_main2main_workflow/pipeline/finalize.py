@@ -113,6 +113,7 @@ def _generate_pr_description(
             "final_status": ctx.final_status or "Success",
             "ascend_npu_ir_fix": "false",
             "ascend_npu_ir_compat_ref": "",
+            "llvm_project_path": str(config.llvm_project),
         }
     )
 

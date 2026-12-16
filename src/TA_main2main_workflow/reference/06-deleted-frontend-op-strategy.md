@@ -2,7 +2,7 @@
 
 > 适用模式:conflict / fix。触发场景:上游合并代码删除了前端 `.td` 文件中定义的
 > TritonOp(如 `include/triton/Dialect/Triton/IR/TritonOps.td`),而 Ascend 后端
-> (`third_party/ascend/`、`lib/Target/Ascend/`)仍在使用该 op。
+> (`third_party/ascend/`)仍在使用该 op。
 
 ---
 
@@ -31,7 +31,7 @@
 
 ### 2.1 保留后端代码
 
-- `third_party/ascend/`、`lib/Target/Ascend/` 中对该 op 的处理代码**一律保留**。
+- `third_party/ascend/` 中对该 op 的处理代码**一律保留**。
 - 仅当**其他**上游 API 变更(与 op 删除无关)导致这些代码编译不过时,做最小适配。
 - 绝对不要因为"op 没了"就删除后端逻辑——那等于悄悄放弃了 Ascend 对该 op 的
   支持,且人工后续适配时无法恢复。
@@ -58,7 +58,8 @@ builder/verifier/print/parse)恢复到合并后的文件里,其余合并进来�
 
 **注意**:
 - 只允许改 op 定义文件:`include/triton/Dialect/Triton/IR/` 与
-  `lib/Dialect/Triton/IR/` 下的文件
+  `lib/Dialect/Triton/IR/` 下的文件;这些属于上游路径,仅作为临时源码编辑,
+  workflow 会机械回流进 TA source patch 并把源码还原到 HEAD——最终不能留下直接源码 diff
 - **不要直接改 `.patch` 文件** — 由 workflow 机械回流(见 §3),AI 手写 unified
   diff hunk 极易出错且无法自检
 
@@ -92,7 +93,8 @@ def test_affected_case():
     ...
 ```
 
-reason 必须包含:被删的 op 名 + "后端经 TA source patch 保留" + "待人工适配"。
+reason 必须包含:被删的 op 名 + "后端经 TA source patch 保留" + "待人工适配",
+并尽量引用真实报错文案/上游变更 commit;用例保留待后续复用,不要删除。
 
 ### 2.5 写入 step_summary.md
 
@@ -135,9 +137,9 @@ triton-ascend 的构建脚本(setup.py)每次编译前对 patch 触碰的源码�
 
 | # | 场景 | 处置 |
 |---|------|------|
-| 1 | op 被重命名(未删除,只是换了名字) | 不适用本策略 — 后端适配新名字,见 04-ir-compatibility |
-| 2 | 上游删除的是 Ascend 特有 API(`python/triton_ascend/` 等) | 见 04-ir-compatibility-and-backend-adaptation.md §7 |
-| 3 | 测试因 op 删除失败 | 按 §2.4 skip,不删测试;参考 03 号文档 §5.2 的 skip 格式规范 |
+| 1 | op 被重命名(未删除,只是换了名字) | 不适用本策略 — 后端适配新名字,见 04-ir-compatibility;Ascend UT 仍调用旧名字的用例按 03 号文档案例 3.10 skip 并说明原因 |
+| 2 | 上游删除的是 Ascend 特有 API | 见 04-ir-compatibility-and-backend-adaptation.md §7;测试用例按 03 案例 3.10 先 skip |
+| 3 | 测试因 op 删除 / 参数变更失败 | 按 §2.4 skip,不删测试;只 skip 受影响用例,不要写兼容代码;参考 03 号文档案例 3.10 与 §5.2 的 skip 格式规范 |
 | 4 | 冲突直接由 op 删除引起 | conflict mode 里保留后端侧、接受上游对前端文件的删除,**不在冲突解决阶段恢复 op**;等 fix 循环按本策略处理 |
 | 5 | 恢复后 build 仍报 op 相关错误 | 检查是否还缺 C++ 侧代码(Ops.cpp 的 builder/verifier)、是否还有其他上游文件引用了被删定义;恢复范围可扩展到 `include/triton/Dialect/Triton/IR/` 与 `lib/Dialect/Triton/IR/` 内的其他文件 |
 | 6 | 后续人工适配 | 移除 patch 中的恢复 section、适配后端代码到上游新实现、取消测试 skip —— 由人工完成,PR 描述中已列出全部点位 |

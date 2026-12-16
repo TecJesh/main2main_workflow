@@ -81,6 +81,7 @@ def resolve_conflicts(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
                     "error_logs": json.dumps(cf, ensure_ascii=False),
                     "target_commit": ctx.target_commit,
                     "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",
+                    "llvm_project_path": str(config.llvm_project),
                 }
             )
         except Exception as e:

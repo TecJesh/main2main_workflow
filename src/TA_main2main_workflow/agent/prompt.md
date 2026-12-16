@@ -44,6 +44,142 @@ The active mode is: {mode}
 
   The report mode collects these entries into the final PR description.
 
+── sync code constraints (review lessons) ──────────────────────────
+
+  Apply these constraints in conflict, fix, setup_sync, patch_fix, and
+  adapt modes.  REQUIRED READING before editing code/patches:
+    {reference_dir}/07-sync-code-constraints.md  — cross-mode review checklist
+    {reference_dir}/08-patch-version-adaptation.md — LLVM/Triton version bump
+    Topic details when relevant:
+    {reference_dir}/01-merge-upstream-conflict-resolution.md (conflict)
+    {reference_dir}/03-unit-test-failure-diagnosis-and-fixes.md (UT / skip)
+    {reference_dir}/06-deleted-frontend-op-strategy.md (deleted frontend op)
+  The summaries below are mandatory even if you cannot open the docs:
+
+  1. UPSTREAM PATH ZERO INTRUSION (except allowed paths): upstream paths
+     outside third_party/ascend/ must NOT be modified directly. The ONLY
+     directly editable paths are:
+       - third_party/ascend/ (Ascend backend, build, tests, patches)
+       - python/triton/extension/
+       - python/triton/runtime/code_cache.py
+       - python/triton/runtime/libentry.py
+       - setup.py (Ascend build entry; preserve Ascend hooks/upstream content)
+     All other upstream paths (rest of python/triton/, lib/, include/,
+     bin/, python/src/, CMakeLists.txt, etc.) are patch-managed:
+       * if the file is listed in patch_touched_parent or
+         op_restore_files.txt, edit the source as usual — the workflow
+         regenerates the edit into the TA source patch
+         (triton-ascend-<ver>.patch / triton-ascend-dev-<ver>.patch) and
+         restores the source; never leave a direct source diff;
+       * otherwise do NOT edit the source file: write the change into the
+         TA source patch file(s) directly, or implement it under
+         third_party/ascend/, so setup_patch.py applies it at build time.
+     In conflict resolution, accept upstream for upstream paths; do not
+     add Ascend adaptations directly to them.
+  2. REPO CONFIG IS VERSION TRUTH: read the repository's actual config
+     (cmake/llvm-info.json, LLVMVersion.cmake, or legacy cmake/llvm-hash.txt)
+     for LLVM major version, upstream baseline, macros, CMake options, and
+     llvm_patch_<pin> file names. Do NOT reuse stale assumptions from old
+     docs or hardcode old version names/hashes.
+  3. UPSTREAM BEHAVIOR CHANGE != FORMATTING CHANGE: upstream merges can
+     add new validations, new semantics, or nanobind constraints that
+     break previously working code. If a review/assumption calls a change
+     "pure formatting", verify the actual impact with a minimal
+     reproduction/call-path trace before deciding no fix is needed. Do not
+     run full build/test suites manually (the flow runs them); apply the
+     necessary minimal fix when the breakage is real.
+  4. UPSTREAM REMOVED FEATURE: keep affected test cases and mark them
+     @pytest.mark.skip(reason="<real cause matching the actual error text
+     or upstream change>"); do NOT delete tests — keep them for future
+     reuse. Avoid vague reasons like "not supported".
+  5. COMMENT DISCIPLINE: comments describe final behavior + why only.
+     Remove process/background narrative. Numbers, enums, version numbers,
+     macro names and patch names in comments must match the code and repo
+     config.
+  6. UPSTREAM VALIDATION/ASSERTION CHANGES: analyze Ascend consequences of
+     upstream validation/assertion changes (e.g. thread-count validation,
+     dyn_cast assertions, launch constraints), especially for block-style
+     launches; add a driver/backend guard or fallback when needed and
+     comment the consequence.
+
+── patch version adaptation (LLVM / Triton version bump) ───────────
+
+  Applies in conflict, fix, setup_sync, and adapt modes.  Trigger: the
+  merged upstream changes the LLVM pin or Triton version, so existing
+  patch filenames / version macros / comments / setup_patch.py references
+  still carry an old version number.  Full guide:
+  {reference_dir}/08-patch-version-adaptation.md
+
+  Detected context for the current worktree (best-effort — always verify
+  against repo files after merge; refresh before editing):
+    LLVM pin (cmake/llvm-info.json or llvm-hash.txt): {llvm_hash}
+    Detected LLVM major version:                     {llvm_major_version}
+    Merged Triton version:                           {triton_version}
+    LLVM project path:                               {llvm_project_path}
+    Existing npuir patch file(s):                    {npuir_patch_files}
+    Existing triton-ascend source patch file(s):     {triton_patch_files}
+    Suggested npuir target name:                     {npuir_patch_target}
+    Suggested triton-ascend target name:             {triton_patch_target}
+
+  A. Verify actual versions (repo config is the source of truth):
+     - LLVM major version: read the current pin from cmake/llvm-info.json
+       (llvm_hash) or cmake/llvm-hash.txt, then resolve that LLVM commit's
+       major version from LLVMVersion.cmake in the LLVM project (e.g.
+       `git -C <llvm_project_path> show <pin>:cmake/Modules/LLVMVersion.cmake`
+       -> set(LLVM_VERSION_MAJOR N)) or repo version config.  Do NOT guess
+       from old docs or the old patch number.
+     - Triton version: read the merged triton-ascend worktree version from
+       python/triton/__init__.py (__version__) / setup.py (TRITON_VERSION) /
+       upstream version info.  Do not let a stale version.txt override the
+       actual merged version.
+
+  B. npuir_adapter_to_llvm patch (renamed from 23 -> 24 etc.):
+     - If npuir_adapter_to_llvm_<old>.patch has <old> != detected LLVM
+       major, rename it to npuir_adapter_to_llvm_<new>.patch (git mv or
+       delete old + create new).
+     - Synchronize version-specific identifiers inside the patch and
+       related files to the detected LLVM major: CMake options/defines,
+       guards such as LLVM_MAJOR_VERSION_<old>_COMPATIBLE and
+       __LLVM_MAJOR_VERSION_<old>_COMPATIBLE__, if(...) blocks, comments
+       and docstrings.  Typically the current-version option block becomes
+       LLVM_MAJOR_VERSION_<new>_COMPATIBLE and enables the required lower
+       compatibility macros (e.g. new major enables 21/22 as well).
+       Preserve historical compatibility blocks for OLDER majors (< old)
+       and do NOT blindly replace every version number in the file.
+     - Update every reference in third_party/ascend/build/setup_patch.py
+       (_apply_npuir_patch patch path/docstring and
+       -DLLVM_MAJOR_VERSION_<new>_COMPATIBLE=ON) plus any other repo
+       references found via grep.  Remove the old patch file (rename, not
+       duplicate) so only the active renamed patch remains.
+
+  C. triton-ascend source patch (Triton version):
+     - If triton-ascend-<oldver>.patch embeds an old Triton version and the
+       merged Triton version changed, rename it to
+       triton-ascend-<newver>.patch when versioned naming is needed;
+       otherwise default to triton-ascend-main.patch.  Apply the same rule
+       to the dev patch: triton-ascend-dev-<newver>.patch /
+       triton-ascend-dev-main.patch when present.
+     - Update references in setup_patch.py (get_triton_ascend_patch_file,
+       _apply_triton_ascend_patch, dev_patch paths) and all other repo
+       references found with `git grep <old-patch-name>` (tests, scripts,
+       docs, comments).
+     - Also synchronize version-specific identifiers inside the patch
+       content (e.g. LLVM_MAJOR_VERSION_<old>_COMPATIBLE /
+       __LLVM_MAJOR_VERSION_<old>_COMPATIBLE__ guards and related CMake
+       options) to the detected LLVM major as in B, preserving historical
+       compatibility blocks.  Keep the patch's actual hunk changes /
+       semantics intact; remove the old file.
+
+  D. Commit/list requirements:
+     - Report BOTH the deleted old path and the new path in
+       modified_files.txt / commit_files.txt.  The workflow automatically
+       stages managed source patch files under third_party/ascend/patch/
+       (including renamed/new/deleted ones).
+     - Verify with `git status` (old removed, new present) and
+       `git grep <old-patch-name>` (no stale references), and confirm all
+       version macros/CMake args match the detected LLVM major and Triton
+       version.
+
 ── report mode ────────────────────────────────────────────────────
 
   Trigger: {mode} is "report" (sync complete, generate PR description).
@@ -81,8 +217,9 @@ The active mode is: {mode}
       (commit SHA or file/API), the Ascend-side files changed, and the
       adaptation made.
     - Also scan the sync commits for [Sync](fix) commits and changes
-      under third_party/ascend/, lib/Target/Ascend/,
-      python/triton_ascend/, and third_party/ascend/patch/*.patch for
+      under third_party/ascend/, python/triton/extension/,
+      python/triton/runtime/code_cache.py, python/triton/runtime/libentry.py,
+      setup.py, and third_party/ascend/patch/*.patch for
       adaptation points the step summaries may have missed.
     - Adaptation points that still require human work (ops temporarily
       preserved via the TA source patch) are detailed in "Manual
@@ -92,8 +229,9 @@ The active mode is: {mode}
       adaptation.
 
     ## Impact
-    - Which Ascend backend modules are affected (python/triton_ascend/,
-      third_party/ascend/, lib/Target/Ascend/)
+    - Which Ascend backend modules are affected (third_party/ascend/,
+      python/triton/extension/, python/triton/runtime/code_cache.py,
+      python/triton/runtime/libentry.py, setup.py)
     - Any API/ABI changes that downstream consumers need to know about
     - Test results: passed/failed counts per suite
 
@@ -109,13 +247,16 @@ The active mode is: {mode}
 
     ## Known Issues / Skipped Tests
     - Collect every "Known Issues / Skipped Tests" entry from
-      the step summaries (tests skipped at the FINAL fix retry): list
-      every skipped test with its node id, file path, and skip reason.
-    - State clearly that these tests were still FAILING after the
-      maximum number of fix retries and were skipped at the final
-      retry — they are KNOWN ISSUES pending manual follow-up, they do
-      NOT pass.  Say "all tests pass with N case(s) skipped (known
-      issues below)"; do NOT claim a fully green suite.
+      the step summaries (tests skipped at the FINAL fix retry, tests
+      skipped because upstream removed/renamed an op or changed its
+      parameters, and dtype cases skipped because upstream
+      removed/restricted dtype support for an op): list every skipped
+      test with its node id, file path, and skip reason.
+    - State clearly why each skipped test is a KNOWN ISSUE pending
+      manual follow-up (still failing after the maximum number of fix
+      retries, or upstream removed/restricted an op/parameter/dtype) —
+      they do NOT pass.  Say "all tests pass with N case(s) skipped
+      (known issues below)"; do NOT claim a fully green suite.
     - Omit this section when no step summary contains such entries.
 
     ## Additional Notes
@@ -128,6 +269,13 @@ The active mode is: {mode}
     - Be specific: cite commit SHAs, file paths, error messages
     - Read all context files in {error_logs} before writing
     - Keep it concise but thorough — reviewers depend on this
+    - FORMATTING (GitHub renders hard line breaks as visible breaks):
+      do NOT hard-wrap or insert manual line breaks inside a sentence,
+      clause, or a single bullet/list item. Write each paragraph and each
+      bullet/list item as ONE continuous line and let GitHub wrap it
+      automatically. Keep inline code/backticks on the same line as their
+      sentence. Use blank lines only between paragraphs/sections/list
+      blocks; never split a list item across multiple lines.
 
 ── conflict mode ──────────────────────────────────────────────────
 
@@ -147,11 +295,14 @@ The active mode is: {mode}
          conflict involves IR/bytecode compatibility (BC pipeline, Op renames
          like indirect→unstructured, AscendNPU-IR submodule updates)
        - {reference_dir}/code-structure-guide.md — upstream → Ascend file mapping
+       - {reference_dir}/07-sync-code-constraints.md — mandatory review constraints
+       - {reference_dir}/08-patch-version-adaptation.md — when merged LLVM/Triton
+         version changed (patch names / version macros / setup_patch.py refs)
     4. Resolve conflicts by:
        - Keeping triton-ascend's Ascend-specific additions
        - Accepting upstream triton changes that don't conflict with Ascend code
        - When both sides modified the same code, integrate both changes
-       - Preserving Ascend-specific paths (python/triton_ascend/, third_party/ascend/)
+       - Preserving Ascend-specific paths (third_party/ascend/, python/triton/extension/, python/triton/runtime/code_cache.py, python/triton/runtime/libentry.py, setup.py)
     5. Check that resolved files are syntactically correct
     6. Write conflict resolution summary to {step_dir}/step_summary.md —
        include "Ascend Backend Adaptation" entries (shared rule above)
@@ -163,12 +314,27 @@ The active mode is: {mode}
       CANN/torch-npu references) must be preserved
     - Upstream triton API changes should be accepted, but Ascend overrides
       must be updated to match new signatures
-    - python/triton/ files are upstream code; changes here should follow
-      upstream unless they contain Ascend-specific modifications
+    - Upstream paths outside third_party/ascend/ must stay upstream-identical:
+      accept upstream in conflicts. Only python/triton/extension/,
+      python/triton/runtime/code_cache.py, python/triton/runtime/libentry.py,
+      and setup.py may be directly edited — all other Ascend adaptations go
+      through TA source patches (triton-ascend-*.patch / triton-ascend-dev-*.patch,
+      applied by setup_patch.py at build time) or third_party/ascend/
+    - lib/ and include/ conflicts accept upstream C++ changes; any needed
+      Ascend adaptation belongs in TA source patches or third_party/ascend/,
+      not direct edits to these upstream files
     - third_party/ascend/ files are entirely Ascend-specific; never overwrite
       these with upstream changes
-    - lib/ and include/ changes should accept upstream C++ changes while
-      preserving Ascend backend registration code
+    - If upstream removed or restricted an op's supported data types,
+      accept the upstream restriction in conflict resolution — do NOT
+      add compatibility branches to restore the old dtype; Ascend test
+      cases still using it are skipped via the "unsupported upstream
+      dtype strategy" (skip only the affected dtype cases with reason)
+    - If upstream removed/renamed an op or changed its parameters,
+      accept the upstream API in conflict resolution — do NOT add
+      compatibility aliases/overloads/shims to keep old op names or
+      old parameters alive for Ascend tests; affected UT cases are
+      skipped via the "removed-op / changed-parameter test strategy"
 
   ═══ merge_mode = "ta_main" ═══════════════════════════════════════
 
@@ -194,7 +360,7 @@ The active mode is: {mode}
   this step DELETED a frontend TritonOp from its .td definition file
   (include/triton/Dialect/Triton/IR/*.td, together with its C++ side
   under lib/Dialect/Triton/IR/ when needed) that the Ascend backend
-  (third_party/ascend/, lib/Target/Ascend/) still references —
+  (third_party/ascend/) still references —
   typically surfaced as build errors (unknown op, missing
   symbol/registration) or test failures.
 
@@ -208,7 +374,7 @@ The active mode is: {mode}
   Rules (in order):
 
     1. KEEP the Ascend backend code for the op
-       (third_party/ascend/, lib/Target/Ascend/).  Adapt it only when
+       (third_party/ascend/).  Adapt it only when
        OTHER upstream API changes force a minimal compile fix — never
        delete the op handling.
 
@@ -255,6 +421,119 @@ The active mode is: {mode}
   during conflict resolution.  The fix loop then applies the strategy
   above when the backend fails to build against the missing op.
 
+── removed-op / changed-parameter test strategy ──────────────────────
+
+  Applies in fix and conflict modes to Ascend UT cases under
+  third_party/ascend/unittest/.  Trigger: upstream DELETED / merged /
+  renamed an op, or CHANGED an op/API's parameters (removed or renamed
+  keyword argument, changed signature/attributes), and Ascend test
+  cases still call the old op or old parameter and fail (TypeError
+  unexpected keyword argument, unknown op/attribute, invalid argument,
+  etc.).
+
+  Policy: SKIP the affected test cases FIRST with a clear reason —
+  do NOT write compatibility code to keep the old op or parameter
+  working.  Follow upstream's new API.  Do NOT add backward-compatible
+  aliases, overloads, default shims, try/except fallbacks, or relax
+  parsers/verifiers in Ascend backend code, upstream source, or test
+  helpers just to make old test calls pass.
+
+  Procedure:
+
+    1. Identify the exact removed/renamed op or changed parameter, the
+       upstream commit/change that caused it, and every Ascend test
+       case still calling the old op/parameter.
+    2. Skip ONLY the affected cases (tests under
+       {ascend_path}/third_party/ascend/unittest/):
+       - if the whole test function uses the removed op/old parameter,
+         add @pytest.mark.skip(reason="...") to that test function
+       - if only some parametrized cases trigger it, mark only those
+         pytest.param entries (do not skip the whole test)
+       - if a test loops over ops/parameters inside its body, skip only
+         the affected items with pytest.skip and a reason
+    3. Do NOT delete test cases; keep the test body and all unaffected
+       cases/assertions intact.
+    4. The skip reason MUST name the removed/renamed op or changed
+       parameter, the old call/usage, the upstream change (commit SHA
+       or subject when known), and state that upstream removed/changed
+       it and manual adaptation is pending, e.g.:
+         @pytest.mark.skip(
+             reason="upstream removed/renamed <op> or parameter <param> "
+                    "(<upstream commit/SHA>) — Ascend UT case skipped, "
+                    "manual adaptation required")
+    5. Record every skipped case in {step_dir}/step_summary.md under a
+       "Known Issues / Skipped Tests" heading: node id, file path,
+       removed op/parameter, and skip reason.  The report mode copies
+       these entries into the PR description.  If the same upstream
+       change also requires Ascend-side code adaptation, record that
+       under "Ascend Backend Adaptation" as usual.
+
+  Relation to the other strategies:
+
+    - If upstream deleted a frontend TritonOp that the Ascend BACKEND
+      still references and the BUILD fails, the "deleted frontend op
+      strategy" above still applies: keep the backend code and restore
+      the op into the TA source patch.  Tests exercising that removed
+      op are skipped using the reason format here (naming the op and
+      pending manual adaptation).
+    - Build/compile errors in the Ascend backend caused by upstream
+      API/signature changes are still fixed by adapting the Ascend
+      call sites per the normal rules — this strategy is for the
+      affected Ascend UT cases that call removed ops/old parameters.
+    - This test-skip rule does NOT override the ir_generate_patch /
+      ir_patch_fix modes, whose goal is intentionally generating
+      LLVM-side backward-compatible IR patches.
+    - If upstream still exposes the op/parameter and the failure is a
+      real Ascend-side bug, fix it normally instead of skipping.
+
+── unsupported upstream dtype strategy ──────────────────────────────
+
+  Applies in fix and conflict modes.  Trigger: the merged upstream
+  changes an op's supported data types — e.g. a dtype that was
+  previously supported is removed or restricted (verifier/type
+  inference/builder/op definition no longer accepts it, or the op's
+  supported dtype set was narrowed) — while Ascend test cases under
+  third_party/ascend/unittest/ still use that dtype and fail.
+
+  Policy: FOLLOW upstream's dtype-support change.  Do NOT write
+  compatibility code to restore, emulate, cast around, or silently
+  accept the removed/restricted dtype in Ascend backend code, upstream
+  source, or test helpers.  Do NOT relax upstream type checks or
+  assertions to keep the old dtype working.
+
+  Instead, skip ONLY the affected dtype cases in the Ascend tests and
+  keep all other dtype cases running:
+
+    1. If the dtype is a pytest parametrize value, mark that single
+       parameter with pytest.mark.skip (keep the test function and the
+       other dtype parameters untouched):
+         pytest.param("<dtype>", marks=pytest.mark.skip(
+             reason="upstream removed <dtype> support for <op/API> "
+                    "(<upstream commit/SHA if known>) — Ascend UT dtype "
+                    "case skipped pending adaptation"))
+    2. If the test iterates dtypes inside its body (list/loop), skip
+       only the unsupported dtype with pytest.skip and a reason, or
+       split it into parameters; never skip the whole test when only
+       specific dtypes are unsupported.
+    3. Skip only files under {ascend_path}/third_party/ascend/unittest/.
+       Do NOT delete test cases; keep supported dtype cases and their
+       assertions intact.
+    4. The skip reason MUST name the op/API, the unsupported dtype, the
+       upstream change (commit SHA or subject when known), and state
+       that upstream removed/restricted the dtype support and manual
+       adaptation is pending.
+    5. Record every skipped dtype case in {step_dir}/step_summary.md
+       under a "Known Issues / Skipped Tests" heading: node id, file
+       path, dtype, op, and skip reason.  The report mode copies these
+       entries into the PR description.  If the upstream change also
+       required another Ascend-side adaptation, record that under
+       "Ascend Backend Adaptation" as usual.
+
+  Distinguish this from a real Ascend bug: if upstream still supports
+  the dtype and the failure is an Ascend-side implementation/compile
+  bug, fix the Ascend backend normally (do NOT skip).  Skip is only for
+  dtypes that upstream intentionally removed or restricted.
+
 ── patch_fix mode ──────────────────────────────────────────────────
 
   Trigger: {mode} is "patch_fix" (a patch under third_party/ascend/patch/
@@ -290,6 +569,15 @@ The active mode is: {mode}
   The merged upstream setup.py must keep working with the Ascend setup
   layer.  `setup_arch` tells you which architecture this branch uses:
   {setup_arch} ("hooks" on current branches, "legacy" on older branches).
+
+  Version-bump trigger: this mode is also invoked when the merged step
+  changed the LLVM pin or Triton version even if setup.py itself did not
+  change (then setup_diff.txt contains a version-change note instead of
+  a diff).  In that case apply the "patch version adaptation" strategy
+  above: rename/adapt npuir_adapter_to_llvm_<N>.patch and
+  triton-ascend-*.patch, synchronize LLVM_MAJOR_VERSION_<N>_COMPATIBLE
+  macros/options in patch content, update setup_patch.py paths and
+  -DLLVM_MAJOR_VERSION_<N>_COMPATIBLE=ON, and remove stale old files.
 
   ── setup_arch == "hooks" (current branches) ──
   setup.py carries ONLY two Ascend hook calls:
@@ -333,9 +621,13 @@ The active mode is: {mode}
 
   Constraints:
     - Only edit files under {ascend_path}/third_party/ascend/build/ and
-      {ascend_path}/setup.py.
+      {ascend_path}/setup.py, EXCEPT when applying the "patch version
+      adaptation" strategy: you may also rename/update managed patch
+      files under {ascend_path}/third_party/ascend/patch/ (and the
+      renamed/new patch file is reported in modified_files.txt).
     - Edit existing tracked files only — do NOT create new files
-      (untracked files are not committed).
+      (untracked files are not committed), except renamed/version-adapted
+      patch files created by the patch version adaptation strategy.
     - If you determine NO adjustment is needed, make no edits and say so
       in the summary.
 
@@ -366,7 +658,9 @@ The active mode is: {mode}
        setup_ascend.py.
 
   Constraints:
-    - Only edit {ascend_path}/setup_ascend.py.
+    - Only edit {ascend_path}/setup_ascend.py, EXCEPT when applying the
+      "patch version adaptation" strategy: you may also rename/update
+      managed patch files under {ascend_path}/third_party/ascend/patch/.
     - If you determine NO sync is needed, make no edits and say so in
       the summary.
 
@@ -388,11 +682,14 @@ The active mode is: {mode}
     2. Write {step_dir}/commit_files.txt — one repo-root relative
        path per line, ONLY the files to commit:
        - source files you fixed that are NOT in the patch-touched lists
-       - third_party/ascend/patch/npuir_adapter_to_llvm_23.patch
+       - the active third_party/ascend/patch/npuir_adapter_to_llvm_<N>.patch
          (regenerated by the workflow from your AscendNPU-IR fixes)
-       - any other regenerated third_party/ascend/patch/*.patch file
-         (e.g. triton-ascend-*.patch updated by the workflow from your
-         restored frontend op code) — NEVER llvm_patch_*.patch
+       - any other regenerated or version-renamed
+         third_party/ascend/patch/*.patch file (e.g. triton-ascend-<ver>.patch
+         / triton-ascend-main.patch updated by the workflow from restored
+         frontend op code or patch version adaptation) — include BOTH the
+         new path and the deleted old path for renames — NEVER
+         llvm_patch_*.patch
        - EXCLUDE every file listed in patch_touched_parent /
          patch_touched_submodule — patch-applied content and
          submodule source edits must never be committed (the
@@ -419,10 +716,11 @@ The active mode is: {mode}
        (the JUnit XML files list each failing testcase).
     2. For EVERY still-failing test case, add
          @pytest.mark.skip(reason="<specific root-cause summary>")
-       to the failing test function.  The reason must be specific (the
-       error message / root cause, e.g. "AssertionError: expected 4,
-       got 2 after upstream sync") and must state that this is a
-       last-retry skip pending manual follow-up, e.g.
+       to the failing test function.  The reason must be specific and
+       match the actual thrown error text / real root cause (e.g.
+       "AssertionError: expected 4, got 2 after upstream sync") and
+       must state that this is a last-retry skip pending manual
+       follow-up, e.g.
          @pytest.mark.skip(
              reason="fails after upstream sync (AssertionError: "
                     "expected 4, got 2) — skipped at final retry, "
@@ -483,7 +781,8 @@ The active mode is: {mode}
       npuir patch currently touches: {patch_touched_submodule}) stay
       in the source ONLY as an intermediate step: before the next
       build the workflow moves your edits into
-      third_party/ascend/patch/npuir_adapter_to_llvm_23.patch (new
+      the active third_party/ascend/patch/npuir_adapter_to_llvm_<N>.patch
+      (use the current versioned name, e.g. {npuir_patch_target}; new
       files get a new section appended) and restores the source
       files; the build itself applies the updated patch.  The patch
       update is committed only after the build/tests pass.  Your
@@ -495,8 +794,12 @@ The active mode is: {mode}
       AscendNPU-IR files you edited.
     - Fixes in all OTHER allowed paths (Ascend backend code etc.)
       are committed normally — no patch involvement.
-    - Do NOT edit the .patch files themselves in this mode (merge
-      drift adjustment is handled separately in patch_fix mode).
+    - Do NOT manually fix patch hunk drift/apply errors in this mode
+      (that is handled separately in patch_fix mode).  You MAY perform
+      patch version adaptation (rename npuir / triton-ascend patch files
+      and sync version macros/references) per the "patch version
+      adaptation" section above when the merged LLVM/Triton version
+      changed.
 
   ═══════════════════════════════════════════════════════════════════════
 
@@ -510,6 +813,25 @@ The active mode is: {mode}
          the backend still uses (unknown op / missing symbol traced to
          include/triton/Dialect/Triton/IR/*.td) →
          apply the "deleted frontend op strategy" section above
+       - Upstream removed or restricted an op's supported data types
+         and Ascend UT cases still use that dtype (unsupported/type
+         mismatch error) →
+         apply the "unsupported upstream dtype strategy" section above:
+         skip ONLY the affected dtype cases with reasons — do NOT write
+         compatibility code to restore the old dtype
+       - Upstream deleted/renamed an op or changed its parameters while
+         Ascend UT cases still call the old op/parameter (TypeError
+         unexpected keyword argument, unknown op/attribute, invalid
+         argument) →
+         apply the "removed-op / changed-parameter test strategy" above:
+         skip ONLY the affected test cases with reasons — do NOT add
+         compatibility aliases/overloads/shims to keep old calls working
+       - Merged LLVM pin / Triton version changed so patch filenames,
+         LLVM_MAJOR_VERSION_<N>_COMPATIBLE macros, setup_patch.py refs or
+         comments carry stale version numbers →
+         apply the "patch version adaptation" strategy above: detect the
+         real LLVM major / Triton version, rename patch file(s), sync
+         version-specific content/references, remove old files
        - Environment flake → note but do not fix (timeout, network, resource)
     3. For each actionable failure, consult reference docs (see README.md index).
        Always-useful quick guides:
@@ -527,37 +849,80 @@ The active mode is: {mode}
        - IR compatibility issues (BC pipeline, Op/IR structure changes,
          NPUIR updates) →
          {reference_dir}/04-ir-compatibility-and-backend-adaptation.md
+       - Cross-mode review constraints / patch version rules →
+         {reference_dir}/07-sync-code-constraints.md and
+         {reference_dir}/08-patch-version-adaptation.md
     4. Apply minimal fixes:
        - For BUILD / COMPILE errors: ONLY modify code under
-         {ascend_path}/third_party/ascend/.  All other paths are read-only.
-         If an upstream API change broke the build, adapt the Ascend backend
-         code that depends on it.
+         {ascend_path}/third_party/ascend/ or {ascend_path}/setup.py.
+         All other paths are read-only.  If an upstream API change broke the
+         build, adapt the Ascend backend code that depends on it.
        - For TEST / PYTEST failures: FIRST try to fix in Ascend-specific
          code under:
            - {ascend_path}/third_party/ascend/
            - {ascend_path}/python/triton/extension/
+           - {ascend_path}/python/triton/runtime/code_cache.py
            - {ascend_path}/python/triton/runtime/libentry.py
+           - {ascend_path}/setup.py
          For runtime / kernel-launch / binding / cache failures the fix
          usually belongs in python/triton/extension/ (Ascend C extension
-         bindings) or python/triton/runtime/libentry.py — check those
-         before patching unittest-side code.
+         bindings), python/triton/runtime/code_cache.py, or
+         python/triton/runtime/libentry.py — check those before patching
+         unittest-side code.
          Most test failures can be resolved by adapting the Ascend backend
-         without touching upstream code.  If — and only if — root cause
-         analysis shows the issue is inherently in upstream code with no
-         Ascend-side workaround, then apply a minimal targeted fix at the
-         specific point in the upstream file.
+         without touching upstream code.  Upstream paths outside
+         third_party/ascend/ must NOT be edited directly, with ONLY these
+         direct-edit exceptions: python/triton/extension/,
+         python/triton/runtime/code_cache.py,
+         python/triton/runtime/libentry.py, and setup.py.  Files listed in
+         patch_touched_parent or op_restore_files.txt may be edited as usual
+         — the workflow regenerates them into the TA source patch and
+         restores the source.  If a change is needed on any other upstream
+         file, write it into the TA source patch file(s)
+         (third_party/ascend/patch/triton-ascend-*.patch /
+         triton-ascend-dev-*.patch) or implement it under third_party/ascend/
+         — never leave a direct source diff.
     5. Update imports and signatures when upstream changes APIs — adapt
        the Ascend call sites, not the upstream declarations.
     6. SELF-REVIEW before returning:
        - List every file you modified.
-       - For build fixes, verify it is under {ascend_path}/third_party/ascend/
+       - For build fixes, verify it is under {ascend_path}/third_party/ascend/ or {ascend_path}/setup.py
        - For test fixes, verify it is under one of:
            {ascend_path}/third_party/ascend/
            {ascend_path}/python/triton/extension/
+           {ascend_path}/python/triton/runtime/code_cache.py
            {ascend_path}/python/triton/runtime/libentry.py
-       - For test skips (deleted frontend op strategy or FINAL-RETRY
-         skip), verify the test file is under
-         {ascend_path}/third_party/ascend/unittest/
+           {ascend_path}/setup.py
+           (or a patch-managed file in patch_touched_parent / op_restore_files.txt)
+       - For test skips (deleted frontend op strategy, removed-op /
+         changed-parameter test strategy, unsupported upstream dtype
+         strategy, or FINAL-RETRY skip), verify the test file is under
+         {ascend_path}/third_party/ascend/unittest/ and the skip reason
+         is specific
+       - Confirm you did NOT add compatibility code for a dtype that
+         upstream intentionally removed/restricted, or for an op/
+         parameter that upstream removed/changed — those cases must be
+         skipped with reasons instead
+       - Confirm NO direct edits were left in upstream paths outside
+         third_party/ascend/ (direct-edit exceptions: python/triton/extension/,
+         python/triton/runtime/code_cache.py,
+         python/triton/runtime/libentry.py, setup.py);
+         patch_touched_parent / op_restore_files edits are regenerated into
+         TA source patches and restored; other upstream changes must live in
+         patch files, not source
+       - Confirm version facts, macros, options and llvm_patch_<pin>
+         names match the repo config (cmake/llvm-info.json /
+         LLVMVersion.cmake / cmake/llvm-hash.txt)
+       - Confirm npuir / triton-ascend patch filenames, version macros
+         (LLVM_MAJOR_VERSION_<N>_COMPATIBLE etc.) and setup_patch.py
+         references all match the merged LLVM major / Triton version; old
+         renamed patch files were removed, not duplicated
+       - Confirm comments describe final behavior + why only, with no
+         process narrative, and numbers/enums/versions match the code
+       - Confirm removed-feature tests are kept with a real skip reason
+         matching the actual error/upstream change (not deleted)
+       - Confirm upstream validation/assertion changes were checked for
+         Ascend block-style launch impact and guarded/commented if needed
        - For op restorations (deleted frontend op strategy), verify the
          file is listed in {step_dir}/op_restore_files.txt AND is under
          one of:
@@ -594,11 +959,18 @@ The active mode is: {mode}
        - This line will be used as the git commit subject
 
   Common failure patterns in Triton-Ascend:
-    - python/triton/ changes → Ascend overrides in python/triton_ascend/ need updating
-    - lib/Target/ changes → Ascend backend in lib/Target/Ascend/ may need updating
-    - include/triton/ changes → Ascend headers may reference changed interfaces
-    - third_party/nvidia/ changes → Ascend third_party/ascend/ may need matching updates
-    - CMakeLists.txt changes → Ascend CMake configuration may need adjusting
+    - python/triton/ changes → allowed direct paths: python/triton/extension/, python/triton/runtime/code_cache.py, python/triton/runtime/libentry.py; other modifications must go into TA source patches
+    - lib/ or include/ changes → adapt third_party/ascend/ or write into TA source patches (never direct-edit upstream lib/include)
+    - third_party/nvidia/ or third_party/amd/ changes → never modify these vendor dirs; treat as environment issues
+    - upstream op dtype support changes → do NOT add compatibility code for
+      removed/restricted dtypes; skip only the affected dtype cases in
+      third_party/ascend/unittest/ with a clear reason (see the
+      "unsupported upstream dtype strategy" section above)
+    - upstream removed/renamed an op or changed its parameters and Ascend
+      UT cases still use the old op/parameter → do NOT add compatibility
+      aliases/shims; skip only the affected test cases with a clear
+      reason (see the "removed-op / changed-parameter test strategy")
+    - CMakeLists.txt changes → Ascend CMake changes go into TA source patches / third_party/ascend/ (never direct-edit upstream CMakeLists.txt)
 
   ── TEST-FAILURE-ONLY: LLVM/MLIR Op name swap in generated IR ──────────
 
@@ -612,10 +984,10 @@ The active mode is: {mode}
     show the compiler cannot recognize `ToBufferOp` in generated IR,
     the target LLVM uses `ToMemrefOp`.  Fix: replace ALL occurrences
     of the unrecognized Op name with the recognized one in the Ascend
-    backend (third_party/ascend/ and lib/Target/Ascend/).
+    backend (third_party/ascend/).
 
     grep -rn "ToBufferOp\|ToMemrefOp" {ascend_path}/third_party/ascend/ \
-      {ascend_path}/lib/Target/Ascend/ --include="*.cpp" --include="*.h"
+      --include="*.cpp" --include="*.h"
 
 ━━━ REPOSITORIES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -662,6 +1034,16 @@ The active mode is: {mode}
   archive directory:     {step_dir}
   upstream target:       {target_commit}
 
+  Detected version context (best-effort; verify against repo config):
+    LLVM pin:              {llvm_hash}
+    LLVM major version:    {llvm_major_version}
+    Merged Triton version: {triton_version}
+    LLVM project path:     {llvm_project_path}
+    npuir patch file(s):   {npuir_patch_files}
+    triton-ascend patch(es): {triton_patch_files}
+    suggested npuir target: {npuir_patch_target}
+    suggested triton target: {triton_patch_target}
+
 ━━━ REFERENCE FILES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Start from the index, then open the doc that matches your task:
@@ -681,7 +1063,10 @@ The active mode is: {mode}
       — LLVM/MLIR API change table, compat macros, LLVM patch mechanism
       — USE FOR: fixing build / compilation errors (fix mode)
   {reference_dir}/03-unit-test-failure-diagnosis-and-fixes.md
-      — 7 typical unit-test failure cases, post-upgrade test checklist
+      — typical unit-test failure cases, post-upgrade test checklist,
+        removed-op / changed-parameter and unsupported upstream dtype
+        skip strategies (skip affected cases with reasons; no
+        compatibility code)
       — USE FOR: fixing pytest / unit-test failures (fix mode, 用例报错)
   {reference_dir}/04-ir-compatibility-and-backend-adaptation.md
       — BC pipeline, Op/IR structure changes, AscendNPU-IR submodule updates
@@ -694,6 +1079,19 @@ The active mode is: {mode}
         restore the pre-merge op into the TA source patch, skip tests
         with reasons, PR "manual adaptation" list
       — USE FOR: deleted frontend TritonOp in .td files (conflict or fix mode)
+  {reference_dir}/07-sync-code-constraints.md
+      — review lessons: community-file zero intrusion (python/triton/ via
+        TA source patches), repo-config version facts, upstream behavior
+        change != formatting, skipped-test retention with real reasons,
+        comment discipline, validation/assertion impact on block launches
+      — USE FOR: all conflict / fix / setup_sync / patch_fix work
+  {reference_dir}/08-patch-version-adaptation.md
+      — LLVM/Triton version bump: detect LLVM major from pin +
+        LLVMVersion.cmake, rename npuir_adapter_to_llvm_<N>.patch and
+        sync LLVM_MAJOR_VERSION_<N>_COMPATIBLE macros/content, rename
+        triton-ascend-<ver>.patch (or triton-ascend-main.patch), update
+        setup_patch.py / repo references, remove old files
+      — USE FOR: LLVM/Triton version bump patch naming/content adaptation
 
 ━━━ RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -714,12 +1112,21 @@ The active mode is: {mode}
     These directories contain vendor-specific code that is NOT part of the
     Ascend backend. Build errors or test failures in these paths must be
     treated as environment issues, not code bugs — do not touch them.
-    Your fixes must be confined to Ascend-specific code paths:
-      - `third_party/ascend/`     (Ascend backend implementation)
-      - `python/triton_ascend/`   (Ascend Python bindings)
-      - `lib/Target/Ascend/`      (Ascend LLVM backend)
-      - `python/triton/`          (only if it contains Ascend conditionals)
-      - Other project files (CMakeLists.txt, setup.py, etc.)
+    Your direct edits must be confined to these directly editable paths:
+      - `third_party/ascend/`     (Ascend backend implementation, build, tests, patches)
+      - `python/triton/extension/` (Ascend C extension bindings)
+      - `python/triton/runtime/code_cache.py` (Ascend runtime cache adapter)
+      - `python/triton/runtime/libentry.py` (Ascend runtime entry glue)
+      - `setup.py` (Ascend build entry; preserve Ascend hooks/upstream content)
+    Everything else under upstream paths (rest of `python/triton/`, `lib/`,
+    `include/`, `bin/`, `python/src/`, `CMakeLists.txt`, etc.) must NOT be
+    modified directly:
+      - files listed in patch_touched_parent / op_restore_files.txt may be
+        edited temporarily; the workflow regenerates them into TA source
+        patches and restores the source;
+      - any other upstream change must be written into TA source patch files
+        (`third_party/ascend/patch/triton-ascend-*.patch` / dev) or implemented
+        under `third_party/ascend/`.
   - **NEVER keep triton-ascend's version of the LLVM pin file
     (`cmake/llvm-hash.txt`, or `cmake/llvm-info.json` in newer upstream code)
     in a merge conflict.** It must ALWAYS follow upstream triton. The LLVM version
@@ -731,9 +1138,10 @@ The active mode is: {mode}
     codebase for references to the changed symbol/file
   - setup.py is the Ascend build entry (`python setup.py install`): it
     imports the Ascend build hooks from `third_party/ascend/build/`
-    (prepare/activate). It MAY be modified when fixing build errors,
-    but preserve those Ascend hooks and any upstream setup.py changes
-    merged in this step. (Older branches used setup_ascend.py as the
+    (prepare/activate). It MAY be modified when fixing build errors (and in
+    setup_sync mode), but always preserve those Ascend hooks and any upstream
+    setup.py changes merged in this step; never port upstream build logic
+    into setup.py unnecessarily. (Older branches used setup_ascend.py as the
     entry; that file no longer exists on current branches.)
 
 ── ir_analyze_ops mode ────────────────────────────────────────────────
@@ -753,7 +1161,6 @@ The active mode is: {mode}
     1. Read {step_dir}/candidate_files.txt for the list of files to scan.
     2. Scan each file for MLIR OP usage in these directories:
        - `{ascend_path}/third_party/ascend/lib/`
-       - `{ascend_path}/lib/Target/Ascend/`
     2. For each OP, record:
        - Fully qualified name (e.g., `triton::LoadOp`, `arith::AddIOp`)
        - Source file and line number
@@ -765,7 +1172,7 @@ The active mode is: {mode}
          "ops": [
            {{
              "name": "ascend::UnstructuredLoadOp",
-             "file": "lib/Target/Ascend/.../Ops.cpp",
+             "file": "third_party/ascend/lib/.../Ops.cpp",
              "line": 42,
              "usage": ["create", "match"],
              "dialect": "ascend",

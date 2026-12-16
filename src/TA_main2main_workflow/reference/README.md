@@ -36,13 +36,15 @@
 ### [03-unit-test-failure-diagnosis-and-fixes.md](./03-unit-test-failure-diagnosis-and-fixes.md)
 **单元测试用例报错定位与修复指导**
 - 测试架构概览（pytest_ut/device_ut/Conversion/）
-- 8 种典型测试失败案例详解
+- 典型测试失败案例详解（含历史案例与新 skip 策略）
 - API 签名不匹配：`tl.load` 缺少 `other` 参数
 - Pass 选项废弃：`force-simt-template` → `compile-mode`
 - 自定义算子回退到社区版本
 - NPUIR 更新导致测试跳过
 - 测试参数膨胀导致 CI 超时
 - 负 base offset / `test_neg_index`：pointer rebase（禁止 maxsi）
+- 上游 Op 数据类型支持变更：只 skip 受影响的 dtype 用例并说明原因，不写兼容性代码
+- 上游删除 Op / 参数变更：先 skip 受影响的测试用例并说明原因，不写兼容性代码
 - 升级后测试检查清单
 - 测试调试工具与技巧
 
@@ -65,6 +67,20 @@
 - 对应测试用例 skip 并写明原因（规范格式）
 - op 变更点写入 PR 描述 "Manual Adaptation Required"，标注需人工适配
 - 边界场景速查表（op 重命名、Ascend 特有 API 删除等不适用本策略）
+
+### [07-sync-code-constraints.md](./07-sync-code-constraints.md)
+**同步代码约束与检视经验精简清单（所有 conflict / fix / setup_sync / patch_fix / adapt 模式必读）**
+- 上游路径零侵入（仅 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`、`setup.py` 可直接改，其余写入 TA source patch）、版本事实以仓库配置为准、上游行为变化 ≠ 格式改动
+- 移除特性 skip 保留 + 真实 reason、注释规范、上游校验/断言变更对 block launch 的影响
+- PR 描述句子/列表项不硬换行；详细做法归并到 01/03/06/08 等专题文档
+
+### [08-patch-version-adaptation.md](./08-patch-version-adaptation.md)
+**LLVM / Triton 版本升级时的 patch 命名与内容适配**
+- 从 LLVM pin + `LLVMVersion.cmake` 检测真实 LLVM 大版本；从 `python/triton/__init__.py` / `setup.py` 检测 Triton 版本
+- `npuir_adapter_to_llvm_<N>.patch` 按 LLVM 大版本重命名，并同步 patch 内 `LLVM_MAJOR_VERSION_<N>_COMPATIBLE` / `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` 宏、CMake option、注释与 `setup_patch.py` 引用
+- `triton-ascend-<ver>.patch` 按合并后的 Triton 版本调整命名，或默认改为 `triton-ascend-main.patch`（dev patch 同步规则）
+- 保留历史旧大版本兼容块，避免盲目全局替换；删除旧文件不保留重复副本
+- 维护 `setup_patch.py` 路径 / CMake 参数与仓内全部旧文件名引用，自检 `git grep` 与 `git status`
 
 ---
 

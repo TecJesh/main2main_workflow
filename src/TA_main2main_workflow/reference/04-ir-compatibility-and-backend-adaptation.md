@@ -198,7 +198,11 @@ git commit -m "feat: update AscendNPU-IR to <target-commit>"
 
 1. **编译器输出格式变化** — bishengir-compile 的输出格式改变，影响解析逻辑
 2. **新增 Pass 或移除 Pass** — 编译管线需要调整
-3. **Op 支持矩阵变化** — 部分 Op 组合不再支持
+3. **Op 支持矩阵变化** — 部分 Op 组合 / 数据类型不再支持：若上游移除了某
+   op 原本支持的 dtype，按
+   [03-unit-test-failure-diagnosis-and-fixes.md](./03-unit-test-failure-diagnosis-and-fixes.md)
+   的“上游 Op 数据类型支持变更”策略处理 —— **只 skip 受影响的 dtype 用例并
+   说明原因，不要写兼容性代码去兼容已移除的 dtype**
 4. **性能变化** — 编译优化策略改变导致测试精度变化
 
 ---
@@ -346,6 +350,12 @@ LLVM_MAJOR_VERSION_20_COMPATIBLE=ON  →  启用:
 > `.td` 中定义的 TritonOp、而 Ascend 后端仍依赖该 op**,处置策略不同(保留后端 +
 > op 恢复进 TA source patch + skip 测试 + PR 记录待人工适配),见
 > [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md)。
+>
+> 自动同步 workflow 中,若上游删除/重命名 op 或修改参数后只是 **Ascend UT 用例
+> 仍调用旧 op/旧参数而报错**,按
+> [03-unit-test-failure-diagnosis-and-fixes.md](./03-unit-test-failure-diagnosis-and-fixes.md)
+> 案例 3.10 **先 skip 受影响的测试用例并写明原因**,不要为旧 op/参数写兼容 alias、
+> 重载或默认值垫片;后端编译调用处仍按本节适配到新 API。
 
 ### 7.1 已移除的 Ascend 私有参数
 

@@ -107,6 +107,7 @@ def ai_fix(
                 "patch_touched_submodule": json.dumps(
                     ctx.ta_patch_submodule_files, ensure_ascii=False
                 ),
+                "llvm_project_path": str(config.llvm_project),
             }
         )
 
@@ -137,7 +138,13 @@ def ai_fix(
         # being committed directly.
         op_restore = _read_ai_op_restore_files(step_dir)
 
-        is_valid, reason = validate_fix(ascend_path, pre_files, ai_edits, op_restore)
+        is_valid, reason = validate_fix(
+            ascend_path,
+            pre_files,
+            ai_edits,
+            op_restore,
+            ctx.ta_patch_touched_files,
+        )
         if not is_valid:
             log.warning(f"Fix validation FAILED: {reason}")
             log.warning("Reverting invalid changes...")
@@ -175,16 +182,25 @@ def ai_fix(
         return ctx.copy_with(last_fix_modified_files=[], last_fix_op_restore_files=[])
 
 
-# Paths AI is allowed to modify when fixing test failures.
-# Build fixes are restricted to third_party/ascend/ plus the Ascend
-# build entry (setup.py) — triton-ascend builds via
-# `setup.py install`, so build fixes may legitimately touch it.
+# Directly editable paths when solving issues.
+# Upstream paths outside third_party/ascend/ are patch-managed (edits to
+# files already covered by a managed TA source patch are regenerated into
+# the patch and the source is restored) — direct-edit exceptions are
+# python/triton/extension/, python/triton/runtime/code_cache.py,
+# python/triton/runtime/libentry.py, and setup.py (Ascend build entry).
 _ALLOWED_FIX_PREFIXES = [
     "third_party/ascend/",
-    "python/triton/extension",
+    "python/triton/extension/",
+    "python/triton/runtime/code_cache.py",
     "python/triton/runtime/libentry.py",
     "setup.py",
 ]
+
+# Vendor backends are never touched even if listed in a patch.
+_NEVER_EDIT_PREFIXES = (
+    "third_party/nvidia/",
+    "third_party/amd/",
+)
 
 # Frontend TritonOp definition paths where the AI may RESTORE deleted
 # op code under the deleted-frontend-op strategy (upstream deleted a
@@ -203,6 +219,7 @@ def validate_fix(
     pre_fix_files: set[str],
     modified_files: list[str],
     op_restore_files: list[str] | None = None,
+    patch_touched_files: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Validate that AI fixes only touch allowed paths.
 
@@ -211,9 +228,15 @@ def validate_fix(
     ONLY under the op-restore prefixes — the workflow regenerates
     them into the TA source patches instead of committing them.
 
+    *patch_touched_files*: upstream files already covered by a managed
+    TA source patch (``patch_touched_parent``).  Edits on these files
+    are regenerated into the patch and the source is restored, so they
+    never land as direct upstream diffs.
+
     Returns (is_valid, reason).
     """
     restore_set = set(op_restore_files or [])
+    patch_touched_set = set(patch_touched_files or [])
     if not modified_files and not restore_set:
         return False, "No files were modified"
 
@@ -225,11 +248,19 @@ def validate_fix(
                     f"paths. Allowed: {', '.join(_OP_RESTORE_PREFIXES)}"
                 )
             continue
-        if not any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
-            return False, (
-                f"File '{f}' is outside allowed paths. "
-                f"Allowed: {', '.join(_ALLOWED_FIX_PREFIXES)}"
-            )
+        if any(f.startswith(p) for p in _NEVER_EDIT_PREFIXES):
+            return False, f"File '{f}' is under a vendor backend path — never edit it"
+        if any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
+            continue
+        if f in patch_touched_set:
+            continue
+        return False, (
+            f"File '{f}' is outside allowed paths. "
+            f"Allowed: {', '.join(_ALLOWED_FIX_PREFIXES)} "
+            "(or patch-managed files in patch_touched_parent / "
+            "op_restore_files.txt; other upstream changes must go into "
+            "TA source patches, not direct source edits)"
+        )
 
     # Op-restore claims that were not reported as modified are
     # suspicious too — reject them so patch regeneration never picks
