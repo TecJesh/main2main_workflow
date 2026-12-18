@@ -36,6 +36,7 @@ def push_and_create_pr(
     summary_path: str | Path | None = None,
     target_commit: str = "",
     work_branch: str = "",
+    merge_mode: str = "upstream",
 ) -> str:
     """Push work branch to fork (via proxy) and create a GitHub PR.
 
@@ -54,10 +55,11 @@ def push_and_create_pr(
     fork_owner = os.environ.get("TA_FORK_OWNER") or "TecJesh"
 
     # ── 3. Generate summary if missing ─────────────────────────────
+    mode_label = "TA main" if merge_mode == "ta_main" else "Upstream"
     summary_file = summary_path or (WORKSPACE_DIR / FINAL_SUMMARY_FILE)
     if not summary_file.exists():
         summary_file.write_text(
-            f"# Triton-Ascend Upstream Sync\n\n"
+            f"# Triton-Ascend {mode_label} Sync\n\n"
             f"Branch: `{branch}`\n"
             f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n",
             encoding="utf-8",
@@ -70,7 +72,7 @@ def push_and_create_pr(
     _run_pre_commit_and_amend(ascend_path)
 
     # ── 4.6 Commit any remaining uncommitted changes ───────────────
-    _commit_remaining_changes(ascend_path)
+    _commit_remaining_changes(ascend_path, merge_mode)
 
     # ── 5. Push to fork through proxy ──────────────────────────────
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
@@ -85,6 +87,7 @@ def push_and_create_pr(
         token,
         summary_file,
         target_commit,
+        merge_mode,
     )
 
     return pr_url
@@ -154,7 +157,7 @@ def _run_pre_commit_and_amend(repo: Path) -> None:
         )
 
 
-def _commit_remaining_changes(repo: Path) -> None:
+def _commit_remaining_changes(repo: Path, merge_mode: str = "upstream") -> None:
     """Commit any remaining uncommitted changes before pushing.
 
     Tracked files only (git add -u) — runtime artifacts must not enter
@@ -165,8 +168,9 @@ def _commit_remaining_changes(repo: Path) -> None:
         return
     log.section("Commit Remaining Changes Before Push")
     run_git(repo, "add", "-u")
+    merge_label = "TA main merge" if merge_mode == "ta_main" else "upstream triton merge"
     commit_msg = (
-        f"sync: upstream triton merge ({datetime.now().strftime('%Y%m%d-%H%M%S')})"
+        f"sync: {merge_label} ({datetime.now().strftime('%Y%m%d-%H%M%S')})"
     )
     try:
         run_git(repo, "commit", "-s", "-m", commit_msg)
@@ -354,6 +358,7 @@ def _create_pr(
     token: str,
     summary_file: Path,
     target_commit: str,
+    merge_mode: str = "upstream",
 ) -> str:
     """Create PR via gh CLI (with fork-aware origin swap).
 
@@ -363,7 +368,7 @@ def _create_pr(
     """
     pr_body = summary_file.read_text(encoding="utf-8") if summary_file.exists() else ""
 
-    title = _build_pr_title(target_commit)
+    title = _build_pr_title(target_commit, merge_mode)
     head = f"{fork_owner}:{branch}" if fork_owner else branch
     base_branch = os.getenv("TA_PR_BASE_BRANCH", "upstream-sync")
 
@@ -416,10 +421,14 @@ def _create_pr(
         )
 
 
-def _build_pr_title(target_commit: str = "") -> str:
+def _build_pr_title(
+    target_commit: str = "", merge_mode: str = "upstream"
+) -> str:
     """Build PR title in conventional commit format.
 
-    Example: [Sync](feat) Merge upstream triton commits abc12345
+    Examples:
+      [Sync](feat) Merge upstream triton commits abc12345
+      [Sync](feat) Merge TA main commits abc12345   (merge_mode="ta_main")
 
     Env vars:
       PR_AUTHOR — user tag (default: "Sync")
@@ -427,12 +436,13 @@ def _build_pr_title(target_commit: str = "") -> str:
     """
     author = os.getenv("PR_AUTHOR", "Sync").strip()
     pr_type = os.getenv("PR_TYPE", "feat").strip()
+    commits_label = (
+        "TA main commits" if merge_mode == "ta_main" else "upstream triton commits"
+    )
     if target_commit:
-        return (
-            f"[{author}]({pr_type}) Merge upstream triton commits {target_commit[:8]}"
-        )
+        return f"[{author}]({pr_type}) Merge {commits_label} {target_commit[:8]}"
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
-    return f"[{author}]({pr_type}) Merge upstream triton commits {ts}"
+    return f"[{author}]({pr_type}) Merge {commits_label} {ts}"
 
 
 def _create_pr_via_gh(

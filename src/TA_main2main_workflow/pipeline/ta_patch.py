@@ -270,7 +270,10 @@ def adjust_patches(
 
 
 def commit_patch_adjustments(
-    ascend_path: Path, step_id: str, target_commit: str
+    ascend_path: Path,
+    step_id: str,
+    target_commit: str,
+    merge_mode: str = "upstream",
 ) -> bool:
     """Commit the patch-file adjustments made by ``adjust_patches``.
 
@@ -300,10 +303,11 @@ def commit_patch_adjustments(
         return False
 
     target_short = target_commit[:12] if target_commit else "HEAD"
+    target_label = "TA main target" if merge_mode == "ta_main" else "Upstream target"
     msg = (
         f"[Sync](fix) Rebase ascend patches onto merged tree ({step_id})\n\n"
         f"Adjusted hunk positions so the patches apply after the merge.\n"
-        f"Upstream target: {target_short}\n"
+        f"{target_label}: {target_short}\n"
     )
     try:
         run_git(ascend_path, "commit", "-s", "-m", msg)
@@ -964,6 +968,7 @@ def _adjust_patch_with_ai(
                     "patch_file": str(patch_file),
                     "apply_error": (check.stderr or check.stdout or "")[-4000:],
                     "merge_mode": ctx.merge_mode,
+                    "base_rev": ctx.step_start_ascend_head,
                     "error_logs": json.dumps([str(patch_file)], ensure_ascii=False),
                     "target_commit": ctx.target_commit,
                     "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",

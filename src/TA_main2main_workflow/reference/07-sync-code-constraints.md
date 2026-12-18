@@ -80,6 +80,11 @@ Ascend-owned 例外外的全部文件（典型如 `python/triton/runtime/autotun
   适配迁移进正确的 patch（按新基线重新生成），重新跑 `git apply --check` 门禁，
   把源码恢复与 patch 修改都列入 `modified_files` / `commit_files`；越界未清零或任一
   受管 patch 未通过干净基线 `git apply --check` 时不得提交。
+- **ta_main 模式 patch 前向移植**：合并 TA main 时，保持目标分支合并前的统一 patch
+  布局（如升级后统一 `triton-ascend-3.9.0.patch`），把 incoming TA main 的旧版本
+  patch（如 `triton-ascend-3.6.0.patch`）新增/修改的 section/hunk 移植进目标统一
+  patch，并清理旧版本 patch 与 `setup_patch.py` 引用；不能只解 patch 冲突后保留或
+  落到 3.6.0 patch。详见 [08-patch-version-adaptation.md](./08-patch-version-adaptation.md) §6。
 
 ## 2. 版本以仓库配置为准
 

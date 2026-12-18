@@ -66,10 +66,16 @@ def commit_step(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
 
     start_short = step.get("start_commit", "?")[:12]
     end_short = step["end_commit"][:12]
+    if ctx.merge_mode == "ta_main":
+        merge_label = "Merge TA main commits"
+        range_label = "TA main range"
+    else:
+        merge_label = "Merge upstream commits"
+        range_label = "Upstream range"
     msg = (
-        f"[Sync](feat) Merge upstream commits for step {step_id}"
+        f"[Sync](feat) {merge_label} for step {step_id}"
         f"({start_short}..{end_short}, {step['commit_count']} commits)\n\n"
-        f"Upstream range: {start_short}..{end_short}\n"
+        f"{range_label}: {start_short}..{end_short}\n"
         f"Step: {ctx.current_step + 1}/{ctx.total_steps}\n"
         f"Commits: {step['commit_count']}\n"
     )
@@ -140,6 +146,8 @@ def run_commit_plan(ctx: WorkflowContext, config: TAConfig) -> None:
                 "triton_path": ctx.triton_ascend_path,
                 "reference_dir": _REF,
                 "mode": "commit_plan",
+                "merge_mode": ctx.merge_mode,
+                "base_rev": ctx.step_start_ascend_head,
                 "error_logs": json.dumps(
                     {
                         "status": status_summary,

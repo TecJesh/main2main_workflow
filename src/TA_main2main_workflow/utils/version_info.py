@@ -242,6 +242,52 @@ def read_distributed_pin(repo: Path) -> str:
     return m.group(1) if m else ""
 
 
+def read_patch_files_at_rev(repo: Path, rev: str) -> list[str]:
+    """List source patch basenames under third_party/ascend/patch at *rev*."""
+    if not rev:
+        return []
+    r = run_git_no_check(
+        repo,
+        "ls-tree",
+        "-r",
+        "--name-only",
+        rev,
+        "--",
+        "third_party/ascend/patch",
+    )
+    if r.returncode != 0:
+        return []
+    return sorted(
+        Path(line.strip()).name
+        for line in r.stdout.splitlines()
+        if line.strip().endswith(".patch")
+    )
+
+
+def detect_base_version_context(repo: Path, rev: str) -> dict[str, str]:
+    """Best-effort pre-merge target branch version/patch context."""
+    if not rev or not repo.is_dir():
+        return {}
+    version = read_triton_version_at_rev(repo, rev)
+    patches = read_patch_files_at_rev(repo, rev)
+    target = f"triton-ascend-{version}.patch" if version else ""
+    if not target:
+        non_dev = [
+            n
+            for n in patches
+            if n.startswith("triton-ascend-")
+            and "-dev-" not in n
+            and not n.startswith("triton-ascend-main")
+        ]
+        if non_dev:
+            target = non_dev[-1]
+    return {
+        "base_triton_version": version,
+        "base_triton_patch_files": ", ".join(patches) if patches else "(none)",
+        "base_triton_patch_target": target,
+    }
+
+
 def detect_version_context(
     ascend_path: str | Path,
     llvm_project_path: str | Path | None = None,

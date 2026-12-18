@@ -78,6 +78,7 @@ def resolve_conflicts(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
                     "reference_dir": _REF,
                     "mode": "conflict",
                     "merge_mode": ctx.merge_mode,
+                    "base_rev": ctx.step_start_ascend_head,
                     "error_logs": json.dumps(cf, ensure_ascii=False),
                     "target_commit": ctx.target_commit,
                     "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",

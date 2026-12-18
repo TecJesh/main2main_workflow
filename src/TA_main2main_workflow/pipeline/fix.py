@@ -91,6 +91,8 @@ def ai_fix(
                 "triton_path": ctx.triton_ascend_path,
                 "reference_dir": _REF,
                 "mode": mode,
+                "merge_mode": ctx.merge_mode,
+                "base_rev": ctx.step_start_ascend_head,
                 "error_logs": json.dumps(ctx.fix_errors, ensure_ascii=False),
                 "target_commit": ctx.target_commit,
                 "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",

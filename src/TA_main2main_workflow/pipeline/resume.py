@@ -343,8 +343,14 @@ def _step_commit_exists(repo: Path, step: dict) -> bool:
     out = run_git_no_check(
         repo, "log", "--first-parent", "--format=%s", "-n", "500"
     ).stdout
-    needle = f"Merge upstream commits for step {step_id}("
-    return any(needle in line and end_short in line for line in out.splitlines())
+    needles = (
+        f"Merge upstream commits for step {step_id}(",
+        f"Merge TA main commits for step {step_id}(",
+    )
+    return any(
+        any(needle in line for needle in needles) and end_short in line
+        for line in out.splitlines()
+    )
 
 
 def _merge_result_path(step: dict) -> Path:

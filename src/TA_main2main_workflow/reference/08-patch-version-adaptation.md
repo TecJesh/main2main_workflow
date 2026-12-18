@@ -229,3 +229,100 @@ git -C <ascend_path> status --porcelain -- python/
     必须与上游基线逐字一致）；
 - 在 `step_summary.md` 的 `Ascend Backend Adaptation` 中记录版本适配点（旧名→新名、
   宏/option 版本更新、setup_patch.py 调整等），report 模式会带入 PR 描述。
+
+---
+
+## 6. ta_main 模式：合并 TA main 时把 patch 内容前向移植到目标分支统一 patch
+
+> 适用模式：conflict / fix / setup_sync / adapt（`TA_MERGE_MODE=ta_main`）。
+> 典型场景：目标工作分支已经升级到 Triton 3.9 / LLVM 24，并使用统一
+> `triton-ascend-3.9.0.patch`；而 incoming 的 TA `main` 分支仍基于 3.6，
+> 带有 `triton-ascend-3.6.0.patch` 的独立演进改动。合并 TA main 时，不能只解
+> patch 文本冲突后保留/落到 `3.6.0.patch`，必须把 incoming patch 的有效内容
+> 移植进目标分支的统一 patch（例如 `triton-ascend-3.9.0.patch`）。
+
+### 6.1 先确认目标分支合并前的真实基线（命名/布局的唯一依据）
+
+目标分支 **合并前** 的升级状态是 patch 命名和布局的权威来源，而不是合并后
+worktree 里被 incoming 覆盖的版本号或旧 patch 名：
+
+- 未提交的冲突 merge 中：目标分支 = `HEAD`，incoming TA main = `MERGE_HEAD`；
+- merge 提交之后：目标分支 = `HEAD^1`，incoming TA main = `HEAD^2`；
+- 读取目标分支的版本与 patch 列表：
+  ```bash
+  git -C <ascend_path> show <target>:python/triton/__init__.py | grep __version__
+  git -C <ascend_path> ls-tree --name-only <target>:third_party/ascend/patch 2>/dev/null \
+    || git -C <ascend_path> ls-tree --name-only <target> third_party/ascend/patch/
+  git -C <ascend_path> show <target>:third_party/ascend/build/setup_patch.py \
+    | grep -n "triton-ascend-\|npuir_adapter"
+  ```
+- 示例：目标分支统一使用 `triton-ascend-3.9.0.patch`（`setup_patch.py` 只应用它 /
+  其配套 patch），则本次合并后仍保持这个统一 3.9.0 patch，不能改回 3.6.0，也不能
+  把旧 `triton-ascend-3.6.0.patch` 留在生效位置。
+- 工作流在 ta_main 模式下会把合并前目标分支版本/patch 列表注入 prompt：
+  `base_triton_version` / `base_triton_patch_files` / `base_triton_patch_target`；
+  仍应以仓库 `git show` 结果为准核对。
+
+### 6.2 提取 incoming TA main 的 patch 增量（不是整份覆盖）
+
+1. 列出 incoming 的 patch 文件：
+   ```bash
+   git -C <ascend_path> ls-tree --name-only <incoming> third_party/ascend/patch/
+   ```
+2. 与 merge-base 版本对比，找出 TA main 独立演进新增/修改的 hunk：
+   ```bash
+   base=$(git -C <ascend_path> merge-base <target> <incoming>)
+   git -C <ascend_path> diff "$base" <incoming> -- third_party/ascend/patch/
+   ```
+   incoming patch（如 `triton-ascend-3.6.0.patch`）通常是 TA main 的累积 patch；
+   不能整份覆盖到目标 `triton-ascend-3.9.0.patch`（会冲掉 3.9 专属 hunk 与版本
+   适配）。按文件 section / hunk 粒度识别本次需要前向移植的语义变更（新功能、
+   bugfix、适配）。
+3. 如果 incoming patch 相对 merge-base 没有新增/修改（或全部已被目标 patch 覆盖），
+   则不要重复写入；保留目标 unified patch 原样，并在 summary 说明已核对。
+
+### 6.3 合并进目标 unified patch（按合并后新基线重新生成）
+
+1. 社区文件是只读基线（见 §4）；对每个受影响的文件，从合并后 `HEAD` 取出干净基线：
+   ```bash
+   git -C <ascend_path> show HEAD:<path> > /tmp/base/<path>
+   ```
+2. 把 incoming patch 中该文件的目标变更移植到临时副本，按目标分支当前
+   feature/API（3.9）与合并后代码调整上下文/语言差异，再用
+   `diff -u --label a/<path> --label b/<path>` 生成新的 file section。
+3. 在目标 unified patch（如 `triton-ascend-3.9.0.patch`）中：
+   - 已有同文件 section：合并/更新该 section，保留目标分支 3.9 原有 hunk 与
+     LLVM 版本适配，同时纳入 incoming 的新语义变更；
+   - 新文件 section：追加；
+   - 保持其他 section 不变，hunk 头/上下文/行数精确；
+   - 目标分支若仍按布局保留独立 dev patch（如 `triton-ascend-dev-3.9.0.patch`），
+     仅把 dev-only 变更放入 dev patch；目标分支若已统一为单个 3.9.0 patch（例如
+     当前升级分支），则所有源码适配都放入该统一 patch，不新建旧版本 patch。
+
+### 6.4 清理旧 patch 与 setup_patch 引用
+
+- 若目标分支已统一为单个版本化 patch，删除 incoming 带进来的旧版本 patch
+  （如 `triton-ascend-3.6.0.patch`；若该文件在目标分支历史上仍被保留且不参与构建，
+  至少保证它不再被 `setup_patch.py` 引用，且不会覆盖统一 patch 的内容——按目标
+  分支既有布局处理，优先清理冲突残留的旧版本副本）；
+- 若 merge 让 `third_party/ascend/build/setup_patch.py` 或版本相关 wiring 回退到
+  incoming 3.6 版本，恢复/适配目标分支升级后的 wiring，使其只引用/应用目标统一
+  patch（如 `triton-ascend-3.9.0.patch`、目标 npuir/LLVM 版本对应的 patch）；
+- `git grep "triton-ascend-3.6.0.patch"`（或实际旧名）确认 build 路径无残留引用；
+- 不得把 incoming 3.6 patch 作为构建生效 patch 留在仓库中。
+
+### 6.5 验证与记录
+
+```bash
+# 干净基线验证目标统一 patch（临时目录从 HEAD 构造，见 §4.3）
+# 越界门禁
+git -C <ascend_path> diff <incoming> HEAD -- python/
+```
+
+- 所有目标统一 patch（及目标仍使用的 dev/npuir patch）必须在干净 `HEAD` 副本上
+  通过 `git apply --check`；
+- 在 `step_summary.md` 的 `Ascend Backend Adaptation` 中记录：
+  `incoming patch (3.6.0) <section/hunk> -> 目标统一 patch (3.9.0)`，以及清理的
+  旧文件和 `setup_patch.py` wiring 调整；
+- 如果某个 incoming hunk 因与 3.9 架构冲突无法直接移植，不要静默丢弃：在
+  `Manual Adaptation Required` / PR `Open Items` 中记录待人工处理项。

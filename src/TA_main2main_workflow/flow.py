@@ -268,7 +268,10 @@ class TA_Main2MainFlow:
                         ctx = ctx.copy_with(final_status=UpgradeFailed)
                         return UpgradeFailed
                     commit_patch_adjustments(
-                        ascend_path, step_id, ctx.target_commit
+                        ascend_path,
+                        step_id,
+                        ctx.target_commit,
+                        merge_mode=ctx.merge_mode,
                     )
                 resume.mark_phase(ctx, self.config, "patches_adjusted")
                 phase = "patches_adjusted"
@@ -467,6 +470,7 @@ class TA_Main2MainFlow:
                 summary_path=WORKSPACE_DIR / "final_summary.md",
                 target_commit=ctx.target_commit,
                 work_branch=ctx.work_branch,
+                merge_mode=ctx.merge_mode,
             )
             log.status(True, f"PR created: {pr_url}")
             resume.mark_pr_url(ctx, self.config, pr_url)

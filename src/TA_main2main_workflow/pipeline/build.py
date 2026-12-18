@@ -354,9 +354,10 @@ def commit_fixes(ctx: WorkflowContext, config: TAConfig) -> None:
 
     # ── 4. Build commit message (AI-authored priority) ─────────────────
     commit_subject = _read_ai_commit_subject(step_dir, target_short)
+    target_label = "TA main target" if ctx.merge_mode == "ta_main" else "Upstream target"
     commit_msg = (
         f"[Sync](fix) {commit_subject}\n\n"
-        f"Upstream target: {target_short}\n"
+        f"{target_label}: {target_short}\n"
         f"Fix attempt: {ctx.retry_count}\n"
         f"Work branch: {ctx.work_branch}\n"
     )

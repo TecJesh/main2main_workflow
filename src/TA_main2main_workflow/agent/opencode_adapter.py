@@ -128,6 +128,7 @@ def _enrich_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
         return enriched
     try:
         from TA_main2main_workflow.utils.version_info import (
+            detect_base_version_context,
             detect_version_context,
         )
 
@@ -138,6 +139,22 @@ def _enrich_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
         for key, value in ctx.items():
             if not enriched.get(key):
                 enriched[key] = value
+        if (
+            str(enriched.get("merge_mode") or "").lower() == "ta_main"
+            and enriched.get("base_rev")
+        ):
+            base_ctx = detect_base_version_context(
+                Path(ascend_path), str(enriched["base_rev"])
+            )
+            for key, value in base_ctx.items():
+                if not enriched.get(key):
+                    enriched[key] = value
+            # In ta_main mode the target unified patch name is authoritative
+            # for the suggested patch target (never downgrade to incoming).
+            if base_ctx.get("base_triton_patch_target"):
+                enriched["triton_patch_target"] = base_ctx[
+                    "base_triton_patch_target"
+                ]
     except Exception:
         pass
     return enriched

@@ -84,6 +84,7 @@
 - 保留历史旧大版本兼容块，避免盲目全局替换；删除旧文件不保留重复副本
 - 维护 `setup_patch.py` 路径 / CMake 参数与仓内全部旧文件名引用，自检 `git grep` 与 `git status`
 - §4 社区基线只读与 patch 编辑/验证：不直接改社区源码（如 `autotuner.py`），以新基线生成 patch 并用干净基线 `git apply --check` 验证；提交前 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零
+- §6 ta_main 模式合并 TA main 时：目标分支合并前升级后的统一 patch 布局（如 `triton-ascend-3.9.0.patch`）为权威，按文件/hunk 把 incoming TA main 的旧版本 patch（如 `3.6.0.patch`）新增/修改内容前向移植进统一 patch，清理旧版本 patch 与 `setup_patch.py` 引用，不能只解冲突后保留 3.6.0 patch
 - LLVM 兼容宏仅用于 AscendNPU-IR / npuir adapter patch / 顶层 CMake NPUIR option；非 NPUIR 的 Ascend Pass/方言/costmodel 直接适配高版本 LLVM 语法
 
 ### [09-triton-distributed-build-and-patch.md](./09-triton-distributed-build-and-patch.md)

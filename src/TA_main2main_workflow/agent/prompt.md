@@ -258,6 +258,8 @@ The active mode is: {mode}
     Existing triton-ascend source patch file(s):     {triton_patch_files}
     Suggested npuir target name:                     {npuir_patch_target}
     Suggested triton-ascend target name:             {triton_patch_target}
+    Target pre-merge version (ta_main):              {base_triton_version}
+    Target unified patch (ta_main):                   {base_triton_patch_target}
     Triton-distributed pinned commit:                 {distributed_pin}
     Existing TD source patch file(s):                {distributed_patch_files}
     Suggested TD source patch name:                  {distributed_patch_target}
@@ -273,6 +275,11 @@ The active mode is: {mode}
        python/triton/__init__.py (__version__) / setup.py (TRITON_VERSION) /
        upstream version info.  Do not let a stale version.txt override the
        actual merged version.
+       ta_main exception: when merge_mode is "ta_main", the target work
+       branch's pre-merge upgraded version/patch layout is authoritative
+       for patch naming and consolidation — do not downgrade it to the
+       incoming TA main's older 3.6 version; see "merge_mode = ta_main"
+       and "Patch consolidation for ta_main".
 
   B. npuir_adapter_to_llvm patch (renamed from 23 -> 24 etc.):
      - If npuir_adapter_to_llvm_<old>.patch has <old> != detected LLVM
@@ -310,6 +317,12 @@ The active mode is: {mode}
        _apply_triton_ascend_patch, dev_patch paths) and all other repo
        references found with `git grep <old-patch-name>` (tests, scripts,
        docs, comments).
+     - ta_main mode exception: when merge_mode is "ta_main", DO NOT rename
+       the target branch's unified patch (e.g. triton-ascend-3.9.0.patch)
+       to the incoming TA main version (e.g. 3.6.0). Keep the target
+       branch's pre-merge unified patch layout and port incoming TA main
+       patch content into that unified patch (see "Patch consolidation for
+       ta_main" in the merge_mode = "ta_main" section above).
      - Also synchronize version-specific identifiers inside the patch
        content (e.g. LLVM_MAJOR_VERSION_<old>_COMPATIBLE /
        __LLVM_MAJOR_VERSION_<old>_COMPATIBLE__ guards and related CMake
@@ -447,7 +460,7 @@ The active mode is: {mode}
       sections below when applicable.
 
     ## Summary
-    - Upstream Triton commits synced: {upstream_commits_count} commits
+    - {merge_commits_label}: {upstream_commits_count} commits
     - Steps: {total_steps} step(s)
     - Conflicts resolved: {conflict_files_resolved} file(s)
     - AI build fixes: {build_fix_count} round(s)
@@ -455,10 +468,10 @@ The active mode is: {mode}
     - Status: {final_status}
 
     ## Background
-    - Source: triton-lang/triton (upstream)
-    - Target: this triton-ascend fork
-    - Why this sync is needed (e.g., keeping Ascend backend aligned with
-      upstream API changes, LLVM version updates, new features)
+    - Merge mode: {merge_mode}
+    - Source: {merge_source}
+    - Target: {merge_target}
+    - Why this sync is needed (e.g., {merge_why})
 
     ## Changes
     - Per-step breakdown: commits merged, source lines changed, modules affected
@@ -535,6 +548,12 @@ The active mode is: {mode}
   Rules:
     - DO NOT modify source code
     - Write in English (this is a GitHub PR description)
+    - MERGE-MODE WORDING: use the provided merge labels and source/target
+      exactly. When the active merge mode is "ta_main", this PR syncs the
+      TA main branch evolution into this work branch — never call the
+      merged-in commits "upstream Triton commits"; refer to them as "TA main
+      commits" or "incoming TA main changes" throughout the PR description.
+      When the merge mode is "upstream", keep the upstream Triton wording.
     - Be specific: cite commit SHAs, file paths, error messages
     - Read all context files in {error_logs} before writing
     - Keep it concise but thorough — reviewers depend on this
@@ -654,21 +673,100 @@ The active mode is: {mode}
 
   ═══ merge_mode = "ta_main" ═══════════════════════════════════════
 
-  When {merge_mode} is "ta_main", the incoming side is the TA main branch
-  evolution (not upstream triton).  The rules above are INVERTED:
+  Applies in conflict, fix, setup_sync, and adapt modes when the active
+  merge mode ({merge_mode}) is "ta_main".  The incoming side is the TA main
+  branch evolution (origin/main), not upstream Triton.
+
+  Target work branch pre-merge context (authoritative for patch naming and
+  layout in ta_main mode; read from HEAD before committing the conflict
+  merge, or HEAD^1 after the merge commit):
+    Target Triton version:        {base_triton_version}
+    Target source patch file(s):  {base_triton_patch_files}
+    Target unified patch:         {base_triton_patch_target}
+
+  Conflict mode — the rules above are INVERTED for code conflicts:
 
     - The incoming (merged-in) TA main code WINS: on any disagreement,
       take the incoming side's content.
-    - Do NOT try to preserve the current branch's version — the goal is
-      to fast-forward the work branch to TA main's state, with only
-      genuinely new work-branch-only content kept when it does not
-      overlap with the incoming change.
-    - When both sides modified the same lines, accept the incoming side
-      and drop or minimally adapt the current side.
-    - third_party/ascend/patch/*.patch files: keep the incoming version
-      unless the current branch adjusted hunk positions to match the
-      merged tree (both are .patch text — prefer the one that is most
-      recent; the workflow re-adjusts them after the merge anyway).
+    - Do NOT try to preserve the current branch's version of code — the
+      goal is to preserve incoming TA main functional changes, with only
+      genuinely new work-branch-only code kept when it does not overlap
+      with the incoming change.
+    - When both sides modified the same lines of code, accept the incoming
+      side and drop or minimally adapt the current side.
+    - Patch files are the EXCEPTION: do NOT blindly keep the incoming
+      old-version patch (e.g. triton-ascend-3.6.0.patch) or rename the
+      target unified patch back to the incoming version.  Keep the target
+      branch's pre-merge unified patch layout (e.g. a single
+      triton-ascend-3.9.0.patch) and port incoming TA main patch content
+      into it — see "Patch consolidation for ta_main" below.
+
+  Fix / setup_sync / adapt mode:
+    - The merged tree already carries the incoming TA main code.  Diagnose
+      build/test failures as incompatibilities between the incoming TA
+      main evolution and the current work branch, then apply the normal
+      fix rules (adapt Ascend-side code / TA source patches; keep community
+      files read-only baseline; setup.py hook-only).
+    - Where this prompt says "upstream" or "upstream Triton" for the
+      incoming/merged side, read it as the incoming TA main branch; do not
+      assume the merged code is triton-lang/triton upstream.
+    - In setup_sync mode you may additionally edit/consolidate source patch
+      files under third_party/ascend/patch/ to perform the ta_main patch
+      consolidation below and update setup_patch.py references.
+
+  Patch consolidation for ta_main (conflict, fix, setup_sync, adapt):
+    1. Target layout is authoritative.  Determine the target work branch's
+       pre-merge Triton version and unified source patch layout from the
+       pre-merge target commit (HEAD before resolving an uncommitted merge,
+       HEAD^1 after the merge commit; use the context above).  Example:
+       all source adaptations in one unified triton-ascend-3.9.0.patch
+       (plus the target-branch dev patch only if the pre-merge target
+       branch actually uses one), with setup_patch.py referencing that
+       unified patch.  NEVER downgrade the patch layout or naming to the
+       incoming TA main's older version (e.g. 3.6.0), and do not leave the
+       old incoming patch as the one setup_patch applies.
+    2. Find incoming TA main patch changes.  Inspect the incoming commit's
+       patch files (MERGE_HEAD / HEAD^2: third_party/ascend/patch/*.patch,
+       typically triton-ascend-3.6.0.patch).  Compare them with the
+       merge-base version to identify file sections / hunks added or
+       changed by TA main evolution.  Do NOT blindly copy the entire
+       incoming patch over the target unified patch (that would overwrite
+       target-only 3.9 hunks); merge section by section / hunk by hunk and
+       preserve all target unified patch adaptations.
+    3. Port the incoming changes into the target unified patch:
+       - For each affected file, regenerate its section against the merged
+         HEAD baseline (community files are read-only; use temp files +
+         diff -u as in "community baseline & patch authoring" above), then
+         add/update that section in the target unified patch
+         (e.g. triton-ascend-3.9.0.patch).  Keep target-only sections and
+         target version/LLVM adaptations; adapt line numbers/context to
+         the merged 3.9 tree and carry over incoming TA main semantic
+         changes (new features/fixes) that are not already present.
+       - If incoming patch file(s) are already fully represented in the
+         target unified patch (no meaningful new changes), do not duplicate
+         them; keep the target patch as-is and document that verification.
+       - Only if the target branch layout requires a separate dev patch,
+         put dev-only incoming hunks into the target's dev patch; otherwise
+         put everything into the target unified patch as the target branch
+         does.
+    4. Clean up and wire build references:
+       - Remove incoming old-version patch file(s) from
+         third_party/ascend/patch/ if the target expects a unified patch
+         (do not keep both active copies), and update setup_patch.py to
+         reference/apply only the target unified patch name(s) and target
+         version (e.g. 3.9.0).  Keep the target branch's setup/patch wiring
+         even if the merge pulled in incoming 3.6 setup_patch/version
+         wiring; adapt target wiring to the merged setup.py baseline and
+         merged code.  Remove stale references to the old patch filename
+         with git grep.
+    5. Validate: all target unified patches must pass clean-baseline
+       git apply --check (temp dir from HEAD), no out-of-bounds community
+       file diffs remain, and no old patch filename is referenced by
+       setup_patch.py.  Record the ported sections (incoming patch ->
+       target unified patch) in step_summary.md under "Ascend Backend
+       Adaptation"; if a needed incoming hunk cannot be ported, record it
+       under Manual Adaptation Required / Open Items instead of silently
+       dropping it.
 
 ── deleted frontend op strategy ──────────────────────────────────────
 
@@ -1094,6 +1192,16 @@ The active mode is: {mode}
   macros/options in patch content, update setup_patch.py paths and
   -DLLVM_MAJOR_VERSION_<N>_COMPATIBLE=ON, and remove stale old files.
 
+  ta_main patch consolidation: when {merge_mode} is "ta_main", the merge
+  may have left incoming TA main's old-version patch (e.g.
+  triton-ascend-3.6.0.patch) or its setup_patch patch wiring in place. In
+  addition to the setup hook sync, perform the "Patch consolidation for
+  ta_main" procedure (see the merge_mode = "ta_main" block): keep the
+  target branch's pre-merge unified patch layout (e.g.
+  triton-ascend-3.9.0.patch), port incoming TA main patch content into it,
+  remove obsolete old-version patch copies, and update setup_patch.py to
+  reference only the target unified patch(es).
+
   ── setup_arch == "hooks" (current branches) ──
   setup.py carries ONLY two Ascend hook calls:
     - `_ascend_prepare()` near the top of setup.py
@@ -1142,13 +1250,14 @@ The active mode is: {mode}
 
   Constraints:
     - Only edit files under {ascend_path}/third_party/ascend/build/,
-      EXCEPT when applying the "patch version adaptation" strategy: you
-      may also rename/update managed patch files under
-      {ascend_path}/third_party/ascend/patch/ (and the renamed/new patch
-      file is reported in modified_files.txt).  setup.py may ONLY be
-      touched to minimally re-anchor the two existing hook calls when
-      upstream moved their anchor — NEVER add or change any Ascend logic
-      in setup.py; all such changes belong in setup_patch.py monkey patch.
+      EXCEPT when applying the "patch version adaptation" strategy or the
+      ta_main "Patch consolidation for ta_main" procedure: you may also
+      rename/update/remove managed patch files under
+      {ascend_path}/third_party/ascend/patch/ (and report them in
+      modified_files.txt).  setup.py may ONLY be touched to minimally
+      re-anchor the two existing hook calls when upstream moved their
+      anchor — NEVER add or change any Ascend logic in setup.py; all such
+      changes belong in setup_patch.py monkey patch.
     - Edit existing tracked files only — do NOT create new files
       (untracked files are not committed), except renamed/version-adapted
       patch files created by the patch version adaptation strategy.
@@ -1746,7 +1855,11 @@ The active mode is: {mode}
   error logs:            {error_logs}
   conflict directory:    {conflict_dir}
   archive directory:     {step_dir}
-  upstream target:       {target_commit}
+  merge mode:            {merge_mode}
+  merge target:          {target_commit}
+  target pre-merge version (ta_main): {base_triton_version}
+  target pre-merge patches (ta_main): {base_triton_patch_files}
+  target unified patch (ta_main):     {base_triton_patch_target}
 
   Detected version context (best-effort; verify against repo config):
     LLVM pin:              {llvm_hash}

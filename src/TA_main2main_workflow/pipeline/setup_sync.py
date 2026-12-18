@@ -175,6 +175,7 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
                     "setup_arch": arch,
                     "python_exe": python_exe,
                     "merge_mode": ctx.merge_mode,
+                    "base_rev": ctx.step_start_ascend_head,
                     "error_logs": str(diff_path),
                     "target_commit": ctx.target_commit,
                     "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",
