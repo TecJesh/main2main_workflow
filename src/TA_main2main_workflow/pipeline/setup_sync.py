@@ -12,6 +12,11 @@ Two architectures are supported:
   setup.py; upstream setup.py changes must be ported into it.
 
 Both paths are no-ops when ``setup.py`` was not changed by the step's merge.
+
+In hooks mode ``setup.py`` is a read-only community build entry: the AI may
+only minimally re-anchor the two pre-existing hook calls if upstream moved
+their anchor; any Ascend setup/build logic must go through
+``third_party/ascend/build/setup_patch.py`` monkey patching.
 """
 
 from __future__ import annotations
@@ -189,6 +194,22 @@ def sync_setup_ascend(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext
         illegal = sorted(
             f for f in modified if not _is_allowed_setup_change(f, legacy)
         )
+        # setup.py is a read-only community build entry: allow only a
+        # minimal re-anchor of the two pre-existing Ascend hook calls.
+        # Any Ascend setup/build logic must go through setup_patch.py
+        # monkey patching, never setup.py.
+        if (
+            not legacy
+            and SETUP_FILE in modified
+            and SETUP_FILE not in illegal
+            and not _setup_py_change_is_hook_only(ascend_path)
+        ):
+            log.warning(
+                "AI modified setup.py beyond re-anchoring the Ascend hook "
+                "calls — reverting setup.py (use setup_patch.py monkey patch)"
+            )
+            illegal.append(SETUP_FILE)
+            illegal = sorted(set(illegal))
         if illegal:
             log.warning(
                 f"AI modified disallowed files during setup sync — reverting: {illegal}"
@@ -229,11 +250,42 @@ def _is_allowed_setup_change(path: str, legacy: bool) -> bool:
 def _is_hooks_file(path: str) -> bool:
     """Files the AI may edit in hooks mode.
 
-    ``setup.py`` is included only so the two hook calls can be re-anchored
-    if upstream moved the surrounding code; upstream build logic must never
-    be ported into setup.py.
+    ``setup.py`` is included by path only so the two hook calls can be
+    re-anchored if upstream moved the surrounding code; content is
+    additionally gated by ``_setup_py_change_is_hook_only``.  Ascend
+    setup/build logic belongs in ``setup_patch.py`` monkey patching and
+    must never be ported into setup.py.
     """
     return path == SETUP_FILE or path.startswith(SETUP_HOOKS_PREFIX)
+
+
+def _setup_py_change_is_hook_only(ascend_path: Path) -> bool:
+    """True iff the AI's setup.py diff only re-anchors the hook calls.
+
+    Everything else in setup.py (imports, CMake args, helper methods,
+    setup kwargs, etc.) is forbidden — those belong in setup_patch.py.
+    """
+    diff = run_git_no_check(
+        ascend_path, "diff", "HEAD", "--unified=0", "--", SETUP_FILE
+    ).stdout
+    if not diff.strip():
+        return True
+    for line in diff.splitlines():
+        if line.startswith(("+++", "---", "diff ", "index ", "@@")):
+            continue
+        if not line.startswith(("+", "-")):
+            continue
+        content = line[1:].strip()
+        if not content:
+            continue
+        if (
+            "_ascend_prepare" in content
+            or "_ascend_activate" in content
+            or "third_party.ascend.build" in content
+        ):
+            continue
+        return False
+    return True
 
 
 def _diff_names(ascend_path: Path) -> set[str]:

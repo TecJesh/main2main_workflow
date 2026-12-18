@@ -28,7 +28,7 @@
 - MemRefType API 迁移（`getStridesAndOffset`）
 - bufferization Op 重命名（`ToMemrefOp` → `ToBufferOp`）
 - ExtractSlice/InsertSlice 参数变更
-- LLVM 兼容性宏体系（CMakeLists.txt 配置）
+- LLVM 兼容性宏体系（仅 AscendNPU-IR 使用；costmodel/方言/Pass 直接适配高版本 LLVM 语法）
 - LLVM Patch 机制（fad3272/f6ded0b）
 - 编译错误诊断流程和速查表
 - 关键修复提交索引
@@ -45,6 +45,8 @@
 - 负 base offset / `test_neg_index`：pointer rebase（禁止 maxsi）
 - 上游 Op 数据类型支持变更：只 skip 受影响的 dtype 用例并说明原因，不写兼容性代码
 - 上游删除 Op / 参数变更：先 skip 受影响的测试用例并说明原因，不写兼容性代码
+- 上游前端/运行时行为变更（移除前端 API 如 `tl.make_block_ptr`、收紧 dtype/参数契约如 `tl.histogram` 32 位输入、运行时锁导致 inductor 路径失败）：受影响用例/参数在 A2/A3/950/A5 上全平台无条件 skip，写明原因并记录后续正向适配；不要生硬改用例（如 inductor workaround、静默删除参数/断言）
+- 上游删除 op / 把前端 op 改为软实现（如 `tl.cat` -> `join/trans/reshape`）：禁止 AI 自行实现新 lowering/rewrite/pattern matcher；只能回退旧定义/旧路径兼容或移除旧实现+skip+记录人工正向支持（见 06 §2.6）
 - 升级后测试检查清单
 - 测试调试工具与技巧
 
@@ -61,17 +63,17 @@
 - IR 兼容性问题诊断流程
 
 ### [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md)
-**上游删除前端 TritonOp（.td 定义）的处置策略**
-- 保留 Ascend 后端对应代码，不跟随删除
-- 合并前的 op 定义恢复进 `triton-ascend-*.patch`（fix-then-regenerate 机制）
+**上游删除/切换软实现前端 TritonOp 的处置策略**
+- 仅删除 `.td` op 定义：保留 Ascend 后端对应代码，合并前的 op 定义恢复进 `triton-ascend-*.patch`（fix-then-regenerate 机制）
+- 前端 op 删除或切换为软实现/组合 lowering（如 `tl.cat` -> `join->trans->reshape`）：**禁止 AI 自行实现新 lowering/rewrite/pattern matcher**；只能 A 小范围回退旧定义/旧路径兼容老功能，或 B 移除旧实现 + 全平台无条件 skip 受影响用例 + 记录人工正向支持（§2.6）
 - 对应测试用例 skip 并写明原因（规范格式）
 - op 变更点写入 PR 描述 "Manual Adaptation Required"，标注需人工适配
-- 边界场景速查表（op 重命名、Ascend 特有 API 删除等不适用本策略）
+- 边界场景速查表（op 重命名、Ascend 特有 API 删除、软实现自创方案等）
 
 ### [07-sync-code-constraints.md](./07-sync-code-constraints.md)
 **同步代码约束与检视经验精简清单（所有 conflict / fix / setup_sync / patch_fix / adapt 模式必读）**
-- 上游路径零侵入（仅 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`、`setup.py` 可直接改，其余写入 TA source patch）、版本事实以仓库配置为准、上游行为变化 ≠ 格式改动
-- 移除特性 skip 保留 + 真实 reason、注释规范、上游校验/断言变更对 block launch 的影响
+- 上游路径零侵入（仅 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` 可直接改；社区文件如 `runtime/autotuner.py` 是只读基线，适配写入对应 patch（dev 行为写 `triton-ascend-dev-<ver>.patch`）；`setup.py` 是只读社区构建入口，只保留上游内容 + 两个既有 hook，所有 Ascend setup/构建行为改动走 `third_party/ascend/build/setup_patch.py` monkey patch，fix/conflict 禁止改 setup.py）、每次同步后 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零 + 干净基线 `git apply --check` 全通过才提交、版本事实以仓库配置为准、LLVM 兼容宏仅 AscendNPU-IR 使用、上游行为变化 ≠ 格式改动
+- 移除特性 / 前端/运行时行为变更：skip 保留 + 真实 reason + 全平台（A2/A3/950/A5）无条件 skip（不能只在 A3 上 skipif/xfail）+ 后续正向适配记录（不生硬改用例/不加 inductor workaround/不静默删参数）；前端 op 删除/软实现不得自行实现新 lowering/rewrite（只能回退旧定义兼容或下线旧实现+skip+记录人工支持）；注释规范、上游校验/断言变更对 block launch 的影响
 - PR 描述句子/列表项不硬换行；详细做法归并到 01/03/06/08 等专题文档
 
 ### [08-patch-version-adaptation.md](./08-patch-version-adaptation.md)
@@ -81,6 +83,8 @@
 - `triton-ascend-<ver>.patch` 按合并后的 Triton 版本调整命名，或默认改为 `triton-ascend-main.patch`（dev patch 同步规则）
 - 保留历史旧大版本兼容块，避免盲目全局替换；删除旧文件不保留重复副本
 - 维护 `setup_patch.py` 路径 / CMake 参数与仓内全部旧文件名引用，自检 `git grep` 与 `git status`
+- §4 社区基线只读与 patch 编辑/验证：不直接改社区源码（如 `autotuner.py`），以新基线生成 patch 并用干净基线 `git apply --check` 验证；提交前 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零
+- LLVM 兼容宏仅用于 AscendNPU-IR / npuir adapter patch / 顶层 CMake NPUIR option；非 NPUIR 的 Ascend Pass/方言/costmodel 直接适配高版本 LLVM 语法
 
 ---
 

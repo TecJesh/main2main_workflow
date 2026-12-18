@@ -50,6 +50,7 @@ All 2090 existing functional regression tests:
 | **重复测试代码** | 测试运行两次 | ⭐ | 低 |
 | **负 memref offset / test_neg_index** | `expected offsets to be non-negative` | ⭐⭐ | 中 |
 | **上游 Op 数据类型支持变更** | 某 dtype 不再被支持 / verifier 报错 | ⭐⭐ | 低 |
+| **上游前端/运行时行为变更（API 移除 / dtype 契约 / 参数契约 / 运行时语义 / op 切换软实现）** | `AttributeError`/`TypeError`/`ValueError`/`CompilationError`/`TypeError: cannot pickle ...`（如 `tl.make_block_ptr` 被移除、`tl.histogram` 收紧为 32 位输入、`tl.cat` 改为 `join->trans->reshape` 软实现、`CompiledKernel._init_lock` RLock 不可 pickle 破坏 inductor 异步编译） | ⭐⭐⭐ | 低 |
 
 ### 2.2 标准诊断流程
 
@@ -78,9 +79,14 @@ git log --oneline 577a2d2b..783789c --grep="fix.*test\|test.*fix" -- <测试文�
 > 在自动同步 workflow 中，若失败来自 Ascend UT 仍使用上游已移除的 op/参数/dtype，
 > 优先按 3.9/3.10 精确 skip 并写明原因，不要写兼容性代码。历史案例中若需修改上游
 > 路径（除 `third_party/ascend/`、`python/triton/extension/`、
-> `python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`、
-> `setup.py` 外），改动必须写入 TA source patch，不能留下
-> 直接源码修改。
+> `python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`
+> 外），改动必须写入 TA source patch，不能留下直接源码修改：`setup.py` 也是只读
+> 社区构建入口（只保留上游内容 + 两个既有 Ascend hook 调用，不得添加 Ascend 逻辑；
+> setup/build 行为改动通过 `third_party/ascend/build/setup_patch.py` monkey patch
+> 实现）；社区文件（尤其 `python/triton/runtime/autotuner.py`）是只读基线，
+> dev-only 适配写入 `triton-ascend-dev-<ver>.patch`；patch 基于新基线生成并在干净
+> 基线副本上通过 `git apply --check`，提交前 `git diff <UPSTREAM_REF> HEAD -- python/`
+> 越界清零（详见 07 §1 / 08 §4）。
 
 ### 3.1 案例 1: `tl.load` 缺少 `other` 参数导致掩码区域值不正确
 
@@ -424,6 +430,11 @@ TypeError / MLIR type error while building <op> for dtype=<dtype>
 
 **正确处理策略: 只 skip 受影响的 dtype 用例并说明原因，不要写兼容性代码**
 
+> 架构范围：dtype/type 契约收紧是**前端行为变更**，与 NPU 架构无关；受影响 dtype
+> 在 A2/A3/950/A5 上都不受支持，必须**全平台无条件 skip**（不能只在 A3/非 950 上
+> skipif/xfail；已有 `is_compile_on_910_95` 条件 marker 需移除/替换为无条件 skip）。
+> 详见案例 3.11。
+
 - **禁止**在 Ascend 后端或上游源码中写兼容性代码去“恢复/模拟/绕过”已移除的
   dtype（例如偷偷把不支持的 dtype cast 成其他类型、放宽上游类型检查、
   加回旧 dtype 分支、修改测试 helper 伪造支持等）。
@@ -507,6 +518,11 @@ error: unknown op '<removed_op>' / invalid argument '<old_param>'
 
 **正确处理策略: 先 skip 受影响的测试用例，不要写兼容性代码**
 
+> 架构范围：上游删除/重命名 op 或修改参数是**前端行为变更**，与 NPU 架构无关；
+> 受影响用例在 A2/A3/950/A5 上都会失败，必须**全平台无条件 skip**（不能只在 A3/
+> 非 950 上 skipif/xfail；已有架构限定 marker 需移除/替换为无条件 skip）。详见
+> 案例 3.11。
+
 - **禁止**在 Ascend 后端、上游源码或测试 helper 中写兼容性代码来保留旧 op 名或
   旧参数：例如添加旧名称 alias Op、兼容重载/默认参数垫片、`try/except TypeError`
   忽略参数、放宽 parser/verifier 接受旧格式等。
@@ -566,6 +582,160 @@ def test_my_op(mode):
 
 ---
 
+### 3.11 案例 11: 上游前端/运行时行为变更（API 移除 / dtype 契约 / 运行时语义）→ 写明原因全平台无条件 skip，后续正向适配
+
+**错误表现:**
+
+上游合并后，Ascend UT 用例因前端 API 被移除、dtype/type 契约收紧、参数/调用契约
+变化或运行时行为变化而失败，典型如：
+
+```text
+FAILED .../test_histogram.py::test_histogram_uint[uint64-1-2-2048] -
+  triton.compiler.errors.CompilationError ... (tl.histogram 只接受 32 位整数)
+FAILED .../test_load_strided.py::test_block_ptr_boundary_load[...] -
+  triton.compiler.errors.CompilationError ... (tl.make_block_ptr 已被移除)
+TypeError: cannot pickle '_thread.RLock' object
+  (CompiledKernel._init_lock 不可 pickle，torch._inductor 异步编译池失败)
+```
+
+**根因分析:**
+
+社区上游改变了**前端行为/契约**：
+
+- 移除前端 Python API（如 `tl.make_block_ptr` 在 `9debefe441` 被移除，改用 tensor
+  descriptor API）；
+- 收紧 op 的 dtype/type 契约（如 `tl.histogram` 在 `d59ee53cf4` / #10891 后强制
+  32 位整数输入，`uint64`/`int64` 不再支持；上游取消 bf16 类型提升导致 cumprod
+  bf16 失败）；
+- 移除/重命名参数或改变调用契约，使旧测试调用失效；
+- 运行时/前端语义变化（如 `CompiledKernel._init_lock` 使用 `threading.RLock`
+  （triton#13087）不可 pickle，导致 `torch._inductor` 异步编译池路径报
+  `TypeError: cannot pickle '_thread.RLock' object`）。
+
+这类失败与 Ascend NPU 型号无关：**前端在所有平台（A2、A3、910/950/A5）上都不再
+接受或提供该旧 API/dtype/参数**，不是只在 A3 或某个平台上才失败。若旧 AI 只在
+A3 上加 skip/xfail（例如 `skipif(not is_compile_on_910_95(...))` 或
+`a3_known_boundary_load_issue = pytest.mark.xfail(not is_compile_on_910_95(...))`），
+A3 上被跳过、950/A5 上仍会执行并报错。
+
+**正确处理策略: 跟随上游，全平台无条件 skip 受影响的用例/参数，不写兼容代码**
+
+- **禁止**在 Ascend 后端、patch、上游源码或测试 helper 中写兼容代码（alias、
+  wrapper、重载、默认值垫片、放宽前端检查、dtype fallback 等）来保留已移除的
+  API/dtype/参数。
+- **只跳过受影响的用例/参数，并在所有 Ascend 平台无条件生效**：
+  - 整个测试函数使用被移除 API/参数 → 给函数加
+    `@pytest.mark.skip(reason="...")`；
+  - 只有部分参数化用例触发（如 histogram 只移除 `uint64` 参数）→ 只给该
+    `pytest.param` 加 `marks=pytest.mark.skip(...)`，保留仍受支持的
+    `int32`/`uint32` 用例；
+  - 测试体内部循环时只跳过受影响的条目，不要跳过整条测试。
+- **禁止生硬改用例或用无关 workaround 让它变绿（review lesson，PR #3954）**：
+  - **不要**把 Triton 用例改写成依赖 `torch._inductor` / `torch.compile` /
+    inductor config 等无关路径（Triton pytest 用例不应依赖 inductor）。PR #3954 中
+    `test_specialization_cache_npu.py` 因上游 `CompiledKernel._init_lock` 不可
+    pickle 失败，AI 给测试加 `torch._inductor.config.patch(compile_threads=1)` 规避，
+    被检视指出“为什么改用例、而且还用到 inductor”；正确处理是回退该测试改动、写明
+    原因 skip（或记遗留项），后续再做正向适配（如上游 `869e2b288d` 的
+    `__getstate__/__setstate__` 或 Ascend 侧正确修复）。
+  - **不要**静默删除/裁剪参数化中的失败 dtype/参数：如 `test_cumprod.py` 直接把
+    `bfloat16` 从 `support_dtypes` 列表排除、`test_histogram.py` 直接删除 `int64`
+    参数，检视要求说明原因或记遗留项。应保留参数并用
+    `pytest.param(..., marks=pytest.mark.skip(reason=...))` 显式全平台 skip，或至少
+    在 `Known Issues / Skipped Tests` 记录根因与后续正向适配方向。
+  - **不要**注释断言/测试体、删除测试函数或削弱测试意图来换取 pass。
+  - 正确顺序：保留原测试意图和主体 → 受影响用例/参数显式、全平台无条件 skip 并写明
+    真实原因（上游变更 + 根因 + “forward adaptation required”）→ 在
+    `Known Issues / Skipped Tests` 记录后续正向适配项；若能在允许的 Ascend 后端/
+    runtime 路径内做保持测试意图的正向修复，则正常实现；否则明确记遗留项，不能靠
+    改写测试绕过去。
+- **禁止架构限定的 skip/xfail 掩盖前端行为变更**：
+  - 不要用 `skipif(...is_compile_on_910_95...)`、A3/非 950 条件或
+    `xfail(not is_compile_on_910_95(...))` / `strict=False` 作为本类变更的修复；
+  - `xfail` 不能替代 `skip`：非 strict xfail 可能在某个架构上 xpass、在另一个架构
+    上失败；
+  - 若测试原本已有架构限定的 skip/xfail（例如
+    `a3_known_boundary_load_issue = pytest.mark.xfail(not is_compile_on_910_95(...))`），
+    必须**移除/替换**该标记，并对所有受影响用例加无条件 skip，使 A2/A3/950/A5
+    行为一致；
+  - 真正只与硬件能力相关的 skipif/xfail（例如某个仍受上游支持、仅 950 支持的
+    特性）可以保留，但只能作用于未受前端行为变更影响的用例/参数。
+
+**错误示例（只跳过 A3，950 仍失败/仍执行）:**
+
+```python
+a3_known_boundary_load_issue = pytest.mark.xfail(
+    not is_compile_on_910_95(triton.runtime.driver.active.get_current_target().arch),
+    reason="Known A3 baseline issue: make_block_ptr boundary_check ...",
+    strict=False,
+)
+
+@pytest.mark.parametrize(..., [
+    pytest.param(..., marks=a3_known_boundary_load_issue),
+])
+def test_block_ptr_boundary_load(...):
+    ...
+```
+
+**正确示例（全平台无条件 skip，保留未受影响用例）:**
+
+```python
+# 整条测试使用已被上游移除的 API：全平台无条件 skip
+@pytest.mark.skip(
+    reason="upstream removed tl.make_block_ptr (9debefe441); frontend API "
+           "unavailable on all Ascend platforms (A2/A3/950) — Ascend UT "
+           "case skipped, manual adaptation required"
+)
+def test_block_ptr_boundary_load(...):
+    ...
+
+# 只有受影响的 dtype 参数：无条件 skip 该参数，保留仍支持的 uint32 等用例
+@pytest.mark.parametrize("dtype", [
+    "uint32",
+    pytest.param(
+        "uint64",
+        marks=pytest.mark.skip(
+            reason="upstream tl.histogram enforces a 32-bit integer input "
+                   "contract (d59ee53cf4, #10891); uint64 unsupported on "
+                   "all Ascend platforms (A2/A3/950) — Ascend UT dtype case "
+                   "skipped pending adaptation"
+        ),
+    ),
+])
+def test_histogram_uint(dtype):
+    ...
+```
+
+- skip reason 必须写明：被移除的 API/dtype/参数或运行时根因、上游变更（commit
+  SHA/subject/PR 已知时）、**影响所有 Ascend 平台（A2/A3/950/A5）**、以及“待人工
+  适配 / forward adaptation required”。
+- skip 标记只能加在 `third_party/ascend/unittest/` 下的测试文件；保留原有装饰器
+  与未受影响用例的测试体/断言。
+- 在 `step_summary.md` 的 `Known Issues / Skipped Tests` 下记录每个被跳过用例：
+  node id、文件路径、涉及的 API/dtype/参数或运行时根因、平台范围（所有 Ascend
+  平台）、skip reason，以及**后续正向适配方向**（如“Forward adaptation: migrate
+  to tensor descriptor API / support proper CompiledKernel pickling / restore bf16
+  scan support — manual follow-up”）；report 模式会汇总进 PR 描述。不要把“改写了
+  用例/加了 workaround 让它们通过”当成 resolved。
+
+**与后端适配的关系:**
+
+若同一上游变更还导致 Ascend 后端构建代码报错，后端代码仍按正常路径适配（允许路径
+/ TA source patch）；本策略只覆盖仍在调用被移除/变更前端 API/dtype/参数的 Ascend
+UT 用例。
+
+**若上游把 op 删除或改为软实现/组合 lowering（如 `tl.cat` 删除 `TT_CatOp` 后改为
+`tt.join -> tt.trans -> tt.reshape`）**，且 Ascend 旧后端实现因此不匹配而引发测试
+失败：这**不是**单纯改测试/跳过就结束的场景，也**禁止 AI 自行实现新 lowering/
+rewrite/pattern matcher 方案**（例如新增 `matchCatPointerParts`、`parseJoin/parseTrans`
+去匹配新的 join 链——PR #3954 检视教训）。必须按
+[06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) §2.6 二选一：
+A) 小范围回退/恢复旧 op 定义与旧 lowering 路径（TA source patch）兼容老功能；或
+B) 直接移除/停用 Ascend 旧实现，受影响测试写明原因全平台无条件 skip，并记录等待
+后续人工正向支持。新 lowering 实现属于 feature-level 正向适配，留待人工完成。
+
+---
+
 ## 4. 升级后常见测试问题检查清单
 
 ### 4.1 API 变更检查
@@ -606,13 +776,25 @@ grep -r "unstructured_load\|unstructured_store" third_party/ascend/unittest/Conv
 # 确认使用正确设备装饰器
 grep -r "@simd_simt_910_95_only\|is_compile_on_910_95" \
     third_party/ascend/unittest/pytest_ut/
+
+# 查找可能只屏蔽部分架构的 skip/xfail（前端行为变更不得使用）
+grep -rn "xfail\|a3_known\|skipif" third_party/ascend/unittest/pytest_ut/
 ```
+
+> 区分两类场景：
+> - **硬件能力差异**（如某特性仅在 950/A5 支持）：可以用 `skipif` / 条件 xfail
+>   限定平台。
+> - **上游前端行为变更**（移除前端 API、收紧 dtype/类型契约、参数/调用契约变化）：
+>   在所有 Ascend 平台上都不可用/不合法，必须对受影响用例/参数加**无条件
+>   `pytest.mark.skip`**，不能只在 A3/非 950 上 skip 或 xfail；已有架构限定 marker
+>   需移除/替换（见案例 3.11）。
 
 ### 4.5 上游 Op 数据类型支持矩阵检查
 
 上游 Op 数据类型支持变化导致失败时，确认是“上游移除/收紧 dtype 支持”而不是
-Ascend 后端 bug；确认后在测试中只 skip 受影响的 dtype 用例并写明 op/dtype/
-上游变更原因，不要添加兼容性代码去兼容已移除的 dtype：
+Ascend 后端 bug；确认后在测试中只 skip 受影响的 dtype 用例，并用**全平台无条件
+skip**（A2/A3/950 都跳过，不得只在 A3 上 skip/xfail）写明 op/dtype/上游变更原因，
+不要添加兼容性代码去兼容已移除的 dtype：
 
 ```bash
 # 查找测试中仍使用的 dtype 参数
@@ -624,9 +806,10 @@ git log -p <base>..<target> -- include/triton/ lib/Dialect/Triton/ \
 
 ### 4.6 上游 Op 删除 / 参数变更检查
 
-上游删除/重命名 op 或修改参数导致测试报错时，确认受影响测试用例后**先 skip
-这些用例并说明原因**，不要添加兼容性 alias/重载/垫片；若只是 Ascend 后端编译
-调用处不匹配，则按正常策略适配后端。排查命令：
+上游删除/重命名 op 或修改参数导致测试报错时，确认受影响测试用例后**先全平台
+无条件 skip 这些用例并说明原因**（A2/A3/950 都跳过，不得只在 A3 上 skip/xfail），
+不要添加兼容性 alias/重载/垫片；若只是 Ascend 后端编译调用处不匹配，则按正常策略
+适配后端。排查命令：
 
 ```bash
 # 在测试中搜索旧 op / 旧参数
@@ -658,6 +841,21 @@ third_party/ascend/unittest/pytest_ut/
 文案或上游变更一致，避免空泛的 `"not supported"`；只 skip 受影响的用例/参数，并在
 `step_summary.md` 的 `Known Issues / Skipped Tests` 记录。
 
+**前端/运行时行为变更必须写明原因全平台无条件 skip，后续正向适配**：上游移除前端
+API（如 `tl.make_block_ptr`）、收紧 dtype/类型契约（如 `tl.histogram` 32 位输入、
+取消 bf16 类型提升）或移除/变更参数、运行时行为变化（如 `CompiledKernel._init_lock`
+RLock 不可 pickle）导致 UT 失败时，失败与 NPU 架构无关，受影响用例/参数必须在
+A2/A3/950/A5 上全部无条件 skip；**禁止**只在 A3（或非 950）上 `skipif`/`xfail`。
+已有 `is_compile_on_910_95` 条件 `xfail`/`skipif` 掩盖该失败时，应移除/替换为无条件
+`pytest.mark.skip`，并保留真正硬件能力限定的平台条件仅作用于未受影响用例。
+
+**不要生硬改用例**：禁止把 Triton 用例改成使用 `torch._inductor`/`torch.compile`/
+inductor config 等无关 workaround，禁止静默删除/裁剪失败 dtype/参数、注释断言或
+删测试来换取绿灯。应保留原测试意图/主体，用显式 `pytest.mark.skip`/`pytest.param`
+skip 写明真实原因，并在 `Known Issues / Skipped Tests` 记录后续**正向适配**
+（proper root-cause fix / migration）方向；能让后端/runtime 在允许路径内正向修复时
+再实现，否则明确记遗留项（详见案例 3.11）。
+
 ```python
 import pytest
 
@@ -666,7 +864,8 @@ import pytest
     reason="not supported after NPUIR update: <actual error/commit> — will fix later"
 )
 
-# 条件跳过（特定平台不支持）
+# 条件跳过（仅用于真正的硬件平台能力差异，如某特性仅 950/A5 硬件支持；
+# 绝不能用于上游前端行为变更——前端行为变更必须全平台无条件 skip）
 @pytest.mark.skipif(not is_compile_on_910_95, reason="only support A5 platform")
 
 # 预期失败（已知 bug）
@@ -685,7 +884,8 @@ import pytest
 ```
 
 上游 Op 数据类型支持变化（原本支持的 dtype 被移除/收紧，Ascend 用例仍在使用）
-时，**只 skip 受影响的 dtype 参数**，不要写兼容性代码、不要跳过整条测试：
+时，**只 skip 受影响的 dtype 参数，且在所有 Ascend 平台无条件生效**（不能只在 A3
+上 skip/xfail），不要写兼容性代码、不要跳过整条测试：
 
 ```python
 @pytest.mark.parametrize("dtype", [
@@ -706,8 +906,9 @@ def test_my_op(dtype):
 skip reason 必须包含 op/API 名、不支持的 dtype、上游变更（commit SHA/subject）
 及“待人工适配”；同时写入 `step_summary.md` 的 `Known Issues / Skipped Tests`。
 
-上游删除/重命名 op 或修改 op/API 参数导致 Ascend 测试报错时，**先 skip 受影响
-的测试用例**（只 skip 用到旧 op/旧参数的用例或参数），不要写兼容性代码：
+上游删除/重命名 op 或修改 op/API 参数导致 Ascend 测试报错时，**先全平台无条件
+skip 受影响的测试用例**（只 skip 用到旧 op/旧参数的用例或参数；A2/A3/950 都跳过，
+不能只在 A3 上 skip/xfail），不要写兼容性代码：
 
 ```python
 @pytest.mark.skip(

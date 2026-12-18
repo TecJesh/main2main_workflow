@@ -248,12 +248,59 @@ third_party/ascend/triton_ascend.cc  # Python 绑定的 IR 构建器
 
 ## 7. LLVM 兼容性宏与 Patch 机制
 
-### 7.1 CMakeLists.txt 中的 LLVM 版本宏
+### 7.1 CMakeLists.txt 中的 LLVM 版本宏（仅 AscendNPU-IR 使用）
 
-Triton-Ascend 在 CMakeLists.txt 中定义了 LLVM 版本兼容宏，传递给 AscendNPU-IR：
+> **作用域（review lesson）**：`LLVM_MAJOR_VERSION_<N>_COMPATIBLE` /
+> `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` 兼容宏**只给 AscendNPU-IR（bishengir）
+> 使用**——对应 `third_party/ascend/AscendNPU-IR/`、`npuir_adapter_to_llvm_<N>.patch`、
+> 顶层 `CMakeLists.txt` 的 NPUIR option 以及 `setup_patch.py` 传入的
+> `-DLLVM_MAJOR_VERSION_<N>_COMPATIBLE=ON`。
+>
+> `third_party/ascend/` 下其他目录（所有 Ascend Pass、方言如
+> `include/Dialect/TritonAscend/IR/*.td`、costmodel/AscendModel、
+> `TritonToLinalg`、`TritonToStructured`、`TritonToUnstructure` 等）**直接适配
+> 合并后的高 LLVM 版本语法/API**，不要为它们新增或传递这些宏。特别禁止：
+> - 在非 NPUIR 的 `.td`/`.cpp`/`.h` 中写
+>   `#ifdef __LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` / `#if defined(__LLVM_MAJOR_VERSION_...)`
+>   来做 LLVM 24 语法适配；
+> - 在非 NPUIR 的 `CMakeLists.txt` 中写
+>   `if(LLVM_MAJOR_VERSION_<N>_COMPATIBLE) list(APPEND tblgen_feat_list
+>   -D__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__) endif()`；
+> - 把 NPUIR 的兼容宏传播到 `costmodel/`、TritonAscend 方言/Pass 等目录。
+
+**review 反例（PR #3954 检视意见，已要求移除）：**
 
 ```cmake
-# third_party/ascend/CMakeLists.txt (实际在顶层 CMakeLists.txt)
+# third_party/ascend/costmodel/include/AscendModel/CMakeLists.txt —— 错误
+if(LLVM_MAJOR_VERSION_24_COMPATIBLE)
+  list(APPEND tblgen_feat_list -D__LLVM_MAJOR_VERSION_24_COMPATIBLE__)
+endif()
+```
+
+```tablegen
+// third_party/ascend/costmodel/.../AscendModelBase.td 或
+// third_party/ascend/include/Dialect/TritonAscend/IR/TritonAscendDialect.td —— 错误
+#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__
+  let useStrictPropertiesInAssemblyFormat = 0;
+#endif
+```
+
+**正确做法：** 直接在非 NPUIR 代码/TableGen/CMake 中适配当前高 LLVM 版本语法，例如在
+LLVM 24 下直接设置对应 TableGen 属性或修正 `assemblyFormat`，无常量兼容宏分支：
+
+```tablegen
+// 直接按合并后的高 LLVM 版本语法适配，不使用 __LLVM_MAJOR_VERSION_*_COMPATIBLE__
+let useStrictPropertiesInAssemblyFormat = 0;
+```
+
+（若非 NPUIR 文件里已有历史版本宏判断，修改到该处时优先直接改为当前高 LLVM 语法，
+不要再扩展或新增宏分支。）
+
+Triton-Ascend 在 CMakeLists.txt 中定义了上述 LLVM 版本兼容宏，仅用于传递给
+AscendNPU-IR 的构建：
+
+```cmake
+# 顶层 CMakeLists.txt（由 triton-ascend-*.patch 维护），仅配置 NPUIR
 option(LLVM_MAJOR_VERSION_21_COMPATIBLE "NPUIR build with LLVM 21 or later" OFF)
 if(LLVM_MAJOR_VERSION_21_COMPATIBLE)
   add_definitions(-D__LLVM_MAJOR_VERSION_21_COMPATIBLE__)

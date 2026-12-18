@@ -64,7 +64,7 @@ Common code-bug mechanisms in Triton-Ascend:
 - `AttributeError` → upstream renamed/removed a class attribute or function
 - `TypeError` → upstream changed a function/method signature
 - `NotImplementedError` → new abstract method on a base class that Ascend overrides
-- CMake/build errors → upstream changed build configuration, CMake variables, or file locations
+- CMake/build errors → upstream changed build configuration, CMake variables, or file locations (setup behavior changes go into `third_party/ascend/build/setup_patch.py` monkey patch, never edit community `setup.py`)
 - Compilation errors in `third_party/ascend/` → upstream changed C++ interfaces that Ascend backend implements
 - **LLVM/MLIR API changes** → the most common cause of build errors. When
   upstream bumps its pinned LLVM (`cmake/llvm-hash.txt` or `cmake/llvm-info.json`), the Ascend backend
@@ -72,8 +72,35 @@ Common code-bug mechanisms in Triton-Ascend:
   write it into the TA source patch. For the
   full diagnosis flow, API change table, and fix patterns, see
   `reference/02-llvm-version-adaptation-and-compile-fixes.md`.
+  **LLVM compat macro scope (review lesson):** `LLVM_MAJOR_VERSION_<N>_COMPATIBLE` /
+  `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` macros and their CMake/TableGen option
+  plumbing are ONLY for AscendNPU-IR (bishengir). Ascend passes, TritonAscend
+  dialect, costmodel/AscendModel, etc. must directly adapt to the merged high
+  LLVM syntax/API — do NOT wrap them in compat macro guards or tblgen feature
+  flags (see 02 §7.1 / 07 §2.1).
   Never modify files under `third_party/nvidia/` or `third_party/amd/`.
 - Pytest assertion failures → expected behavior changed due to upstream modifications
+- Frontend op removed or switched to a soft/composed lowering (e.g. `tl.cat`:
+  `TT_CatOp` deleted and frontend now emits `tt.join -> tt.trans -> tt.reshape`)
+  → do NOT invent/implement a new backend lowering/rewrite/pattern matcher in
+  the sync loop. Choose A) restore old definition/path via TA source patch
+  (small/mechanical) to keep old functionality, or B) remove the old Ascend
+  implementation + skip affected tests unconditionally on all Ascend platforms
+  with explicit reason + record manual forward adaptation. See 06 §2.6.
+- Frontend/runtime API removed / dtype or parameter contract narrowed (e.g.
+  `tl.make_block_ptr` removed; `tl.histogram` now enforces 32-bit integer
+  inputs, uint64/int64 removed; `CompiledKernel._init_lock` RLock not picklable
+  breaking inductor async compile) → **hardware-independent behavior change**:
+  do NOT treat as an A3-only/950-only issue and do NOT write compatibility
+  code. Skip affected UT cases/parameters unconditionally on ALL Ascend
+  targets (A2/A3/950/A5) with the real upstream reason; remove / replace
+  existing architecture-gated `skipif`/`xfail` markers (e.g.
+  `is_compile_on_910_95`, `a3_known_boundary_load_issue`) for affected cases.
+  Do NOT bluntly rewrite tests or add unrelated workarounds (e.g.
+  `torch._inductor`/`torch.compile` config in a Triton UT, silently removing
+  dtype/param entries, commenting assertions) — keep test intent, skip with
+  reason, and record a forward-adaptation follow-up.
+  See `03-unit-test-failure-diagnosis-and-fixes.md` case 3.11.
 
 Then look up the matching pattern in `reference/error-pattern-examples.md`.
 
@@ -108,14 +135,35 @@ Apply the smallest triton-ascend change that restores compatibility:
 - Update CMake in `third_party/ascend/build/` (or TA source patch), not upstream `CMakeLists.txt` directly
 - Implement new required interface methods with Ascend-appropriate behavior
 - Directly editable paths are ONLY: `third_party/ascend/`,
-  `python/triton/extension/`, `python/triton/runtime/code_cache.py`,
-  `python/triton/runtime/libentry.py`, and `setup.py`.
-- All other upstream paths (`python/triton/` rest, `lib/`, `include/`, `bin/`,
-  `python/src/`, `CMakeLists.txt`, etc.) must NOT be edited directly. If a file
-  is in `patch_touched_parent` / `op_restore_files.txt`, edits are regenerated
-  into the TA source patch and the source is restored; otherwise put the change
-  into the TA source patch file(s) or implement it under `third_party/ascend/`.
-  See `07-sync-code-constraints.md`.
+  `python/triton/extension/`, `python/triton/runtime/code_cache.py`, and
+  `python/triton/runtime/libentry.py`.
+- All other upstream paths — every other community file under `python/triton/`
+  (especially `python/triton/runtime/autotuner.py`), plus `lib/`, `include/`,
+  `bin/`, `python/src/`, `python/build_helpers.py`, `CMakeLists.txt`,
+  `setup.py`, etc. — are **read-only upstream baseline** and must NOT be
+  edited directly, even when listed in `patch_touched_parent` (that list only
+  means patch-managed).
+- `setup.py` is a read-only community build entry carrying only the two
+  pre-existing Ascend hook calls (`_ascend_prepare`/`_ascend_activate`). NEVER
+  edit `setup.py` content in fix/conflict; NEVER add pybind11/nanobind imports,
+  `get_*_cmake_args` methods, CMake args, setup kwargs/packages/dependencies,
+  etc. All Ascend setup/build behavior changes MUST be implemented in
+  `third_party/ascend/build/setup_patch.py` via monkey patching
+  (`prepare`/`activate`/`patch_module`, `CMakeBuild`/global overrides). In
+  setup_sync only minimally re-anchor the two existing hook lines if upstream
+  moved their anchor (review lesson, PR #3954).
+  Write every adaptation into the owning patch file under
+  `third_party/ascend/patch/` (dev-only behavior such as autotuner ->
+  `triton-ascend-dev-<ver>.patch`; general adaptation ->
+  `triton-ascend-<ver>.patch` / `triton-ascend-main.patch`; AscendNPU-IR ->
+  npuir patch) against the clean HEAD baseline, and validate with
+  `git apply --check` on a clean-baseline temp copy. The only temporary
+  source-edit flow is `op_restore_files.txt` (deleted frontend op strategy),
+  whose edits the workflow regenerates into the patch and restores.
+  Before finishing, run the gate `git diff <UPSTREAM_REF> HEAD -- python/`:
+  zero out-of-bounds community files; all managed patches pass
+  clean-baseline `git apply --check`. See `07-sync-code-constraints.md` §1 and
+  `08-patch-version-adaptation.md` §4.
 
 Do not run tests, build commands, or import triton/triton-ascend. Those checks
 happen outside the AI step.
@@ -137,6 +185,9 @@ Write `{step_dir}/review.md` with static review results:
 - Diff reviewed
 - Function signatures checked
 - Imports/config accesses checked
+- Baseline gate result (`git diff <UPSTREAM_REF> HEAD -- python/` zero
+  out-of-bounds community files) and clean-baseline `git apply --check`
+  result for all managed patches
 - Remaining risks or no known issues
 
 Update `{step_dir}/step_summary.md` with the fix summary.

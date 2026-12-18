@@ -183,17 +183,20 @@ def ai_fix(
 
 
 # Directly editable paths when solving issues.
-# Upstream paths outside third_party/ascend/ are patch-managed (edits to
-# files already covered by a managed TA source patch are regenerated into
-# the patch and the source is restored) — direct-edit exceptions are
-# python/triton/extension/, python/triton/runtime/code_cache.py,
-# python/triton/runtime/libentry.py, and setup.py (Ascend build entry).
+# Upstream paths outside third_party/ascend/ are patch-managed and must
+# NOT be edited directly — adaptations go into the managed TA source
+# patches under third_party/ascend/patch/.  The ONLY direct-edit
+# exceptions are python/triton/extension/,
+# python/triton/runtime/code_cache.py, and
+# python/triton/runtime/libentry.py.  setup.py is NOT editable: it is a
+# community build entry carrying only the two pre-existing Ascend hook
+# calls; all Ascend setup/build behavior changes go through the
+# third_party/ascend/build/setup_patch.py monkey-patch hook layer.
 _ALLOWED_FIX_PREFIXES = [
     "third_party/ascend/",
     "python/triton/extension/",
     "python/triton/runtime/code_cache.py",
     "python/triton/runtime/libentry.py",
-    "setup.py",
 ]
 
 # Vendor backends are never touched even if listed in a patch.
@@ -228,15 +231,18 @@ def validate_fix(
     ONLY under the op-restore prefixes — the workflow regenerates
     them into the TA source patches instead of committing them.
 
-    *patch_touched_files*: upstream files already covered by a managed
-    TA source patch (``patch_touched_parent``).  Edits on these files
-    are regenerated into the patch and the source is restored, so they
-    never land as direct upstream diffs.
+    *patch_touched_files*: kept for signature compatibility only.
+    Community upstream files covered by a TA source patch are still
+    read-only baseline: the AI must edit the ``.patch`` file under
+    ``third_party/ascend/patch/`` instead of the source file (which
+    ``setup_patch.py`` restores from HEAD before applying patches).
+    The deleted-frontend-op restore via ``op_restore_files.txt`` is
+    the only sanctioned source-edit flow.
 
     Returns (is_valid, reason).
     """
     restore_set = set(op_restore_files or [])
-    patch_touched_set = set(patch_touched_files or [])
+    del patch_touched_files  # intentionally not an edit allowance
     if not modified_files and not restore_set:
         return False, "No files were modified"
 
@@ -250,16 +256,22 @@ def validate_fix(
             continue
         if any(f.startswith(p) for p in _NEVER_EDIT_PREFIXES):
             return False, f"File '{f}' is under a vendor backend path — never edit it"
+        if f == "setup.py":
+            return False, (
+                "File 'setup.py' is a read-only community build entry — never "
+                "edit it directly. Implement Ascend setup/build behavior changes "
+                "via third_party/ascend/build/setup_patch.py monkey patch "
+                "(prepare/activate/patch_module, CMakeBuild/global overrides)"
+            )
         if any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
-            continue
-        if f in patch_touched_set:
             continue
         return False, (
             f"File '{f}' is outside allowed paths. "
             f"Allowed: {', '.join(_ALLOWED_FIX_PREFIXES)} "
-            "(or patch-managed files in patch_touched_parent / "
-            "op_restore_files.txt; other upstream changes must go into "
-            "TA source patches, not direct source edits)"
+            "(or op_restore_files.txt under the frontend op paths). "
+            "Community upstream files are read-only baseline — write "
+            "adaptations into third_party/ascend/patch/*.patch, never "
+            "edit the source file directly"
         )
 
     # Op-restore claims that were not reported as modified are
