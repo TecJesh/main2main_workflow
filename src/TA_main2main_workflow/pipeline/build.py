@@ -245,9 +245,10 @@ def build_triton(
         "TRITON_BUILD_WITH_CCACHE": "true",
         "TRITON_BUILD_WITH_CLANG_LLD": "true",
         "TRITON_BUILD_PROTON": "OFF",
+        "TRITON_BUILD_TD": "OFF",
         "DEBUG": "1",
         "TRITON_WHEEL_NAME": "triton-ascend",
-        "TRITON_APPEND_CMAKE_ARGS": "-DTRITON_BUILD_UT=OFF",
+        "TRITON_APPEND_CMAKE_ARGS": "-DTRITON_BUILD_UT=ON",
         "MAX_JOBS": str(config.build_procs),
         "CMAKE_BUILD_PARALLEL_LEVEL": str(config.build_procs),
     }

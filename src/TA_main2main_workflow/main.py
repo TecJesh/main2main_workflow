@@ -28,9 +28,16 @@ Environment variables:
                          (default: true)
   TA_MAX_RETRIES       — max AI fix retries (default: 10)
   TA_BASE_BRANCH       — base branch name (default: upstream_sync)
-  TA_TEST_DIR          — primary test directory (default: third_party/ascend/unittest/pytest_ut)
-  TA_EXTRA_TEST_DIRS   — extra test directories, comma/space separated (default: none)
-  TA_TEST_COMMAND      — additional custom test command (default: none; runs after pytest ut)
+  TA_TEST_DIR          — primary pytest target (default: third_party/ascend/unittest/pytest_ut);
+                         accepts dir/file/node-id; set empty to skip primary pytest
+  TA_EXTRA_TEST_DIRS   — extra pytest targets, comma/space separated (default: none)
+  TA_PRETEST_FILE      — smoke pre-test file (default: third_party/ascend/unittest/pytest_ut/test_add.py);
+                         set empty to disable the pre-test
+  TA_TEST_COMMAND      — legacy single additional custom test command (default: none;
+                         runs after pytest ut and TA_TEST_COMMANDS)
+  TA_TEST_COMMANDS     — JSON array list of shell commands (or newline-separated),
+                         each run independently after pytest ut with its own log/
+                         result (e.g. '["pytest -q ...", "lit -v ..."]')
   TA_SINGLE_STEP_MODE  — set to "true" for single-step mode (default: true)
   TA_WORK_BRANCH_BASE  — remote name for work branch base (default: upstream-ascend)
   TA_RESUME            — set to "true" to resume an interrupted run on the

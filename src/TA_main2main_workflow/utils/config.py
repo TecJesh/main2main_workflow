@@ -8,6 +8,7 @@ Priority:  CLI args  >  env vars  >  defaults
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,7 +101,11 @@ class TAConfig:
     conda_env: str = "ta-upgrade"
     test_dir: str = "third_party/ascend/unittest/pytest_ut"
     test_dirs: list[str] = field(default_factory=list)  # resolved from env
-    test_command: str = ""  # full shell command override (TA_TEST_COMMAND)
+    test_command: str = ""  # legacy single additional shell command (TA_TEST_COMMAND)
+    test_commands: list[str] = field(default_factory=list)  # TA_TEST_COMMANDS list
+    # Single-file smoke pre-test run before every suite.  TA_PRETEST_FILE
+    # overrides the path; set it to an empty string to disable the pre-test.
+    pretest_file: str = "third_party/ascend/unittest/pytest_ut/test_add.py"
     python_exe: str = ""
     # pytest -k exclusion keywords (node-id substrings) — default skips
     # the topk UT (test_topk.py), per TA_SKIP_TEST_KEYWORDS.
@@ -167,6 +172,11 @@ class TAConfig:
             test_dir=os.getenv("TA_TEST_DIR", "third_party/ascend/unittest/pytest_ut"),
             test_dirs=_resolve_test_dirs(),
             test_command=os.getenv("TA_TEST_COMMAND", ""),
+            test_commands=_resolve_test_commands(),
+            pretest_file=os.getenv(
+                "TA_PRETEST_FILE",
+                "third_party/ascend/unittest/pytest_ut/test_add.py",
+            ),
             python_exe=os.getenv("PYTHON", ""),
             skip_test_keywords=_resolve_skip_test_keywords(),
             single_step_mode=_env_bool("TA_SINGLE_STEP_MODE", True),
@@ -253,6 +263,37 @@ def _resolve_test_dirs(primary: str = "", extra: str = "") -> list[str]:
 def _env_choice(name: str, choices: list[str], default: str) -> str:
     val = os.getenv(name, default).lower()
     return val if val in choices else default
+
+
+def _resolve_test_commands() -> list[str]:
+    """Parse ``TA_TEST_COMMANDS`` into an ordered list of shell commands.
+
+    Accepted forms:
+    * JSON array of command strings (recommended — supports multi-line
+      shell commands such as variable assignment + lit invocation):
+        TA_TEST_COMMANDS='["pytest -q ...", "lit -v ..."]'
+    * Otherwise, newline-separated non-empty lines (one command per line).
+
+    The legacy ``TA_TEST_COMMAND`` env var remains supported (single
+    command, runs after these commands as label ``custom``).
+    """
+    raw = os.getenv("TA_TEST_COMMANDS", "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            data = None
+        if isinstance(data, list):
+            commands = [
+                item.strip()
+                for item in data
+                if isinstance(item, str) and item.strip()
+            ]
+            if commands:
+                return commands
+    return [line.strip() for line in raw.splitlines() if line.strip()]
 
 
 def _resolve_skip_test_keywords() -> list[str]:

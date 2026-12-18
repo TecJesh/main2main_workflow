@@ -1237,7 +1237,16 @@ The active mode is: {mode}
   ═══════════════════════════════════════════════════════════════════════
 
   Workflow:
-    1. Read structured error output from {error_logs}
+    1. Read structured error output from {error_logs} — this is a JSON
+       list of FILE PATHS produced by the failing suite(s): pytest stdout/
+       stderr logs (test-logs/pytest-<label>.log), JUnit XML
+       (test-logs/pytest-junit-<label>.xml), custom command logs
+       (test-logs/test-output.log for TA_TEST_COMMAND or
+       test-logs/test-cmd-<N>.log for TA_TEST_COMMANDS entries), per-suite
+       result JSON (test-logs/test-result-*.json), or build.log. Open and read the
+       actual files with your tools before diagnosing; do not guess only
+       from the result counts.  For test failures, identify the exact
+       failing testcase + traceback/error from the logs.
     2. Classify each failure:
        - Build error → check include paths, missing symbols, CMake changes
        - Import error → module path or symbol may have moved upstream
