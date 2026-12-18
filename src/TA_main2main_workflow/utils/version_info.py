@@ -212,18 +212,34 @@ def read_triton_version_at_rev(repo: Path, rev: str) -> str:
     return ""
 
 
-def _list_patch_files(repo: Path) -> tuple[list[str], list[str]]:
+def _list_patch_files(repo: Path) -> tuple[list[str], list[str], list[str]]:
     patch_dir = repo / "third_party/ascend/patch"
     if not patch_dir.is_dir():
-        return [], []
+        return [], [], []
     npuir: list[str] = []
     triton_src: list[str] = []
+    distributed: list[str] = []
     for p in sorted(patch_dir.glob("*.patch")):
         if p.name.startswith("npuir"):
             npuir.append(p.name)
         elif p.name.startswith("triton-ascend-"):
             triton_src.append(p.name)
-    return npuir, triton_src
+        elif p.name.startswith(("triton-distributed", "triton_distributed")):
+            distributed.append(p.name)
+    return npuir, triton_src, distributed
+
+
+def read_distributed_pin(repo: Path) -> str:
+    """Read the pinned Triton-distributed commit from setup_patch.py."""
+    setup_patch = repo / "third_party/ascend/build/setup_patch.py"
+    if not setup_patch.is_file():
+        return ""
+    try:
+        text = setup_patch.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    m = re.search(r'commit_id\s*=\s*["\']([0-9a-fA-F]{7,40})["\']', text)
+    return m.group(1) if m else ""
 
 
 def detect_version_context(
@@ -237,7 +253,8 @@ def detect_version_context(
     llvm_hash = read_llvm_hash(repo)
     llvm_major = read_llvm_major_version(repo, llvm_project_path)
     triton_version = read_triton_version(repo)
-    npuir_patches, triton_patches = _list_patch_files(repo)
+    npuir_patches, triton_patches, distributed_patches = _list_patch_files(repo)
+    distributed_pin = read_distributed_pin(repo)
     npuir_target = (
         f"npuir_adapter_to_llvm_{llvm_major}.patch" if llvm_major else ""
     )
@@ -254,6 +271,11 @@ def detect_version_context(
         "triton_patch_files": (
             ", ".join(triton_patches) if triton_patches else "(none)"
         ),
+        "distributed_patch_files": (
+            ", ".join(distributed_patches) if distributed_patches else "(none)"
+        ),
+        "distributed_patch_target": "triton-distributed-ascend.patch",
+        "distributed_pin": distributed_pin,
         "npuir_patch_target": npuir_target,
         "triton_patch_target": triton_target,
     }

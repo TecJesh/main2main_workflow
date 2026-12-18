@@ -234,7 +234,9 @@ Round 1-N: [OOM? → 降并发重跑] → AI fix → validate_fix → rebuild �
 ### Phase 4 -- Finalize (收尾)
 
 1. 生成 `final_summary.md`（AI report mode 生成的 PR 描述，含
-   "Ascend Backend Adaptation" 小节，见下方"后端适配点总结"）
+   "Ascend Backend Adaptation" 小节，见下方"后端适配点总结"；若存在遗留事项，
+   在 PR 描述最开头输出英文 `## Open Items` 表，列 `# | Item | Follow-up`，
+   无遗留事项则省略，详见 `reference/07-sync-code-constraints.md` §7.1）
 2. 生成累积 patch (`final_target.patch`)
 3. 生成 PR body (`pr_body.md`)
 

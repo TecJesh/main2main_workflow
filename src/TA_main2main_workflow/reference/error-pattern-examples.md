@@ -174,6 +174,36 @@ re-anchor the two hook lines if upstream moved them. See 07 §1 / adapt-guide.
 
 ---
 
+## Triton-Distributed Build Failure (Pinned Third-Party Module)
+
+**Error:** Build/CMake/link errors under
+`third_party/ascend/Triton-distributed-ascend/...` or targets `TritonDistributed`
+/ `triton_dist` after enabling `TRITON_BUILD_TD=ON` (e.g. renamed Triton header
+`triton/Tools/Sys/GetEnv.hpp` -> `GetEnv.h`, missing MLIR headers, LLVM TableGen
+`useStrictPropertiesInAssemblyFormat`/`-dialect=` doc options, binding API
+changes).
+
+**Cause:** `Triton-distributed-ascend` is a third-party module cloned/fetched by
+`setup_patch.py::_ensure_distributed_submodule()` at a pinned commit
+(`commit_id`); upstream Triton/LLVM sync changes can break its pinned sources.
+
+**Fix:** Do NOT direct-edit `third_party/ascend/Triton-distributed-ascend/` (it
+is a nested pinned checkout, reset/re-cloned at build time; fix validator rejects
+direct TD source edits), and do NOT disable `TRITON_BUILD_TD` or edit community
+`setup.py`. Carry all TD source changes in
+`third_party/ascend/patch/triton-distributed-ascend.patch` (paths relative to the
+TD repo root) generated against the clean pinned baseline, validate with
+clean-baseline `git apply --check`, and ensure
+`third_party/ascend/build/setup_patch.py::_ensure_distributed_submodule()`
+restores touched TD files to pinned HEAD and applies the patch after checkout
+(mirror `_apply_npuir_patch`; skip if patch absent; fail loudly on apply error;
+do NOT use `_TD_SOURCE_REWRITES` inline rewrites). Keep existing tests'
+behavior unchanged; TD Ascend tests under
+`python/triton_dist/test/ascend` (if configured) can run via normal test env.
+See `09-triton-distributed-build-and-patch.md`.
+
+---
+
 ## LLVM Version-Compat Macro Misuse (Non-AscendNPU-IR Code)
 
 **Error / review finding:** LLVM 24 syntax/API adaptation in `third_party/ascend/`

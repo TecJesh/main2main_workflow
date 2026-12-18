@@ -205,6 +205,12 @@ _NEVER_EDIT_PREFIXES = (
     "third_party/amd/",
 )
 
+# Pinned third-party Triton-distributed checkout (cloned/fetched by
+# setup_patch.py when TRITON_BUILD_TD=ON).  Source edits here are transient
+# and must be carried by third_party/ascend/patch/triton-distributed-ascend.patch
+# (applied by setup_patch.py after checkout), never reported as direct edits.
+_DISTRIBUTED_DIR = "third_party/ascend/Triton-distributed-ascend"
+
 # Frontend TritonOp definition paths where the AI may RESTORE deleted
 # op code under the deleted-frontend-op strategy (upstream deleted a
 # TritonOp from its .td file).  Only files the AI lists in
@@ -262,6 +268,16 @@ def validate_fix(
                 "edit it directly. Implement Ascend setup/build behavior changes "
                 "via third_party/ascend/build/setup_patch.py monkey patch "
                 "(prepare/activate/patch_module, CMakeBuild/global overrides)"
+            )
+        if f == _DISTRIBUTED_DIR or f.startswith(_DISTRIBUTED_DIR + "/"):
+            return False, (
+                f"File '{f}' is inside the pinned Triton-distributed-ascend "
+                "third-party checkout — never edit its source directly. Carry "
+                "TD changes in third_party/ascend/patch/"
+                "triton-distributed-ascend.patch (paths relative to the TD "
+                "repo root) and wire third_party/ascend/build/setup_patch.py "
+                "to restore touched TD files to pinned HEAD and git apply the "
+                "patch after checkout"
             )
         if any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
             continue
@@ -417,6 +433,13 @@ def _revert_illegal_changes(repo: Path) -> None:
         run_git(repo, "clean", "-fd")
     except Exception as e:
         log.error(f"Failed to revert changes: {e}")
+    # The nested Triton-distributed checkout is a separate git repo not
+    # affected by parent-repo checkout/clean; restore it to its pinned HEAD
+    # so rejected direct TD source edits do not linger into the next build.
+    td = repo / _DISTRIBUTED_DIR
+    if (td / ".git").exists():
+        run_git_no_check(td, "checkout", "--", ".")
+        run_git_no_check(td, "clean", "-fd")
 
 
 def _detect_ascend_npu_ir_errors(ascend_path: Path, step_id: str) -> bool:

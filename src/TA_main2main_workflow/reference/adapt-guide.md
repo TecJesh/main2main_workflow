@@ -48,6 +48,20 @@ Before editing, read `reference/07-sync-code-constraints.md` and
   In setup_sync only minimally re-anchor the two existing hook lines if upstream
   moved their anchor. PR #3954 review: setup.py pybind11 plumbing had to move
   out of the community file.
+- **Triton-distributed build & source patch (review lesson)**: workflow builds
+  with `TRITON_BUILD_TD=ON`; `setup_patch.py::_ensure_distributed_submodule()`
+  clones/fetches `third_party/ascend/Triton-distributed-ascend` at its pinned
+  commit, and `third_party/ascend/CMakeLists.txt` builds the `TritonDistributed`
+  plugin/TD targets and `triton_dist` package. `third_party/ascend/
+  Triton-distributed-ascend/` is a pinned third-party checkout — NEVER edit its
+  source directly (validator rejects it). Carry all TD changes in
+  `third_party/ascend/patch/triton-distributed-ascend.patch` (paths relative to
+  the TD repo root) and make `setup_patch.py` restore touched TD files to pinned
+  HEAD and `git apply` the patch after checkout (mirror `_apply_npuir_patch`;
+  skip cleanly if patch absent; do not reintroduce `_TD_SOURCE_REWRITES`
+  inline rewrites). Patch must pass clean-baseline `git apply --check`. Never
+  disable `TRITON_BUILD_TD`, never edit community `setup.py`, and never change
+  existing test cases/skips just because TD is enabled. See 09.
 - **LLVM compat macro scope (review lesson)**: `LLVM_MAJOR_VERSION_<N>_COMPATIBLE` /
   `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` (and matching CMake/TableGen option
   plumbing) are ONLY for AscendNPU-IR (bishengir): `AscendNPU-IR/` +
@@ -177,6 +191,7 @@ For each conflicted file:
 | Upstream removed frontend API / narrowed dtype contract / removed parameter | Frontend behavior change, all platforms affected | Skip affected UT cases/params unconditionally on all Ascend platforms with explicit reason + forward-adaptation follow-up; no compatibility code; never bluntly rewrite the test (e.g. inductor workaround / silently dropping params) or gate skip to A3 |
 | Upstream op removed or switched to soft/composed lowering (e.g. `tl.cat` -> `join/trans/reshape`) | Old Ascend backend lowering/rewrite no longer matches | Do NOT invent/implement a new lowering/rewrite/pattern matcher in sync; choose A) restore old definition/path via TA source patch (if small/mechanical) or B) remove old implementation + skip affected tests with explicit reason on all Ascend platforms + record manual forward adaptation (06 §2.6) |
 | Setup/build behavior needs change (e.g. pybind11/nanobind CMake args, CMakeBuild override, setup kwargs) | Upstream setup.py changes / build wiring | NEVER edit `setup.py`; implement in `third_party/ascend/build/setup_patch.py` via monkey patch (prepare/activate/patch_module, class/global overrides); setup.py keeps upstream content + two existing hooks only (review lesson PR #3954) |
+| Triton-distributed (`Triton-distributed-ascend` / `TritonDistributed` / `triton_dist`) build failure | Upstream Triton/LLVM changes break pinned TD third-party checkout | Put TD compatibility changes in `third_party/ascend/patch/triton-distributed-ascend.patch` (paths relative to TD root) + make `setup_patch.py` restore/apply it after pin checkout; never direct-edit TD source, never disable `TRITON_BUILD_TD`, never alter existing test case behavior; verify clean-baseline `git apply --check` (09) |
 | LLVM syntax/API error in non-AscendNPU-IR Ascend code (costmodel/dialect/passes) | LLVM version change | Directly adapt to merged high LLVM syntax/API; do NOT add `LLVM_MAJOR_VERSION_*_COMPATIBLE` / `__LLVM_MAJOR_VERSION_*_COMPATIBLE__` macros or TableGen feature flags (only AscendNPU-IR uses them) |
 
 ---
@@ -189,6 +204,7 @@ For each conflicted file:
 | `lib/` | C++ compiler and runtime | Accept upstream; do not direct-edit — Ascend adaptations via TA source patches / `third_party/ascend/` |
 | `include/triton/` | C++ public headers | Accept upstream; do not direct-edit — patch-only |
 | `third_party/ascend/` | Ascend NPU backend + tests + patches | Directly editable Ascend area |
+| `third_party/ascend/Triton-distributed-ascend/` | Pinned Triton-distributed third-party checkout (`TRITON_BUILD_TD=ON`) | **Read-only pinned checkout** (not parent-tracked): never direct-edit; TD changes via `third_party/ascend/patch/triton-distributed-ascend.patch` applied by `setup_patch.py` after checkout (09) |
 | `third_party/nvidia/`, `third_party/amd/` | Vendor GPU backends | Accept upstream; never modify |
 | `CMakeLists.txt` | Build configuration | Accept upstream; Ascend additions live in TA source patches |
 | `setup.py` | Community build entry + existing Ascend hook calls | **Read-only**: never edit in fix/conflict; keep upstream content + two hook calls only; all Ascend setup/build behavior goes through `third_party/ascend/build/setup_patch.py` monkey patch; setup_sync may only minimally re-anchor the two existing hooks if upstream moved them |

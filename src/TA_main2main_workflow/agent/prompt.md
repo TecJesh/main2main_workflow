@@ -34,8 +34,9 @@ The active mode is: {mode}
   Ascend Backend Adaptation tracking — in conflict, fix, setup_sync, and
   patch_fix modes, whenever you adapt Ascend-side code or patches to
   follow upstream changes (API/signature updates, attribute or op
-  renames, deleted frontend ops, LLVM version changes, setup.py syncs,
-  patch hunk adjustments), record EACH adaptation point in
+  renames, deleted frontend ops, LLVM version changes, Triton-distributed
+  build/source-patch adaptations, setup.py syncs, patch hunk
+  adjustments), record EACH adaptation point in
   {step_dir}/step_summary.md under the heading "Ascend Backend
   Adaptation", one line per entry, near the TOP of the file:
 
@@ -50,6 +51,8 @@ The active mode is: {mode}
   adapt modes.  REQUIRED READING before editing code/patches:
     {reference_dir}/07-sync-code-constraints.md  — cross-mode review checklist
     {reference_dir}/08-patch-version-adaptation.md — LLVM/Triton version bump
+    {reference_dir}/09-triton-distributed-build-and-patch.md — Triton-distributed
+      build/test + source-patch rules
     Topic details when relevant:
     {reference_dir}/01-merge-upstream-conflict-resolution.md (conflict)
     {reference_dir}/03-unit-test-failure-diagnosis-and-fixes.md (UT / skip)
@@ -83,6 +86,11 @@ The active mode is: {mode}
      Ascend setup behavior changes MUST go through the
      third_party/ascend/build/setup_patch.py monkey-patch hook layer
      (prepare/activate/patch_module, CMakeBuild/global overrides).
+     NOTE: third_party/ascend/Triton-distributed-ascend/ is a pinned
+     third-party nested checkout inside third_party/ascend/ — it is NOT a
+     directly editable target despite the prefix. All changes there must be
+     carried in third_party/ascend/patch/triton-distributed-ascend.patch and
+     applied by setup_patch.py after checkout (see mandatory TD section below).
      Deleted-frontend-op restore via op_restore_files.txt is the ONLY
      sanctioned temporary source-edit flow (the workflow regenerates it
      into the TA patch and restores the source).
@@ -250,6 +258,9 @@ The active mode is: {mode}
     Existing triton-ascend source patch file(s):     {triton_patch_files}
     Suggested npuir target name:                     {npuir_patch_target}
     Suggested triton-ascend target name:             {triton_patch_target}
+    Triton-distributed pinned commit:                 {distributed_pin}
+    Existing TD source patch file(s):                {distributed_patch_files}
+    Suggested TD source patch name:                  {distributed_patch_target}
 
   A. Verify actual versions (repo config is the source of truth):
      - LLVM major version: read the current pin from cmake/llvm-info.json
@@ -320,6 +331,75 @@ The active mode is: {mode}
        version macros/CMake args match the detected LLVM major and Triton
        version.
 
+── Triton-distributed build & source patch (MANDATORY) ────────────
+
+  Applies in conflict, fix, setup_sync, and adapt modes.  Full guide:
+  {reference_dir}/09-triton-distributed-build-and-patch.md
+
+  Build context:
+    - Workflow build sets TRITON_BUILD_TD=ON (pipeline/build.py).  NEVER
+      disable TRITON_BUILD_TD and never modify setup.py to work around TD
+      failures — setup/build behavior changes go through
+      third_party/ascend/build/setup_patch.py monkey patch.
+    - setup_patch.prepare() -> _ensure_distributed_submodule() clones/fetches
+      https://gitcode.com/Ascend/Triton-distributed-ascend.git into
+      third_party/ascend/Triton-distributed-ascend and checks out the pinned
+      commit (detected: {distributed_pin}; verify actual setup_patch.py).
+    - third_party/ascend/CMakeLists.txt builds the TritonDistributed python
+      plugin + TD include/lib/csrc targets when TRITON_BUILD_TD=ON;
+      setup_patch packages triton_dist; backend/compiler.py uses the
+      distributed plugin when importable.
+    - Build errors from TD appear in build.log (paths under
+      third_party/ascend/Triton-distributed-ascend/... or TritonDistributed
+      target).  Diagnose them against the merged upstream Triton/LLVM API.
+
+  Rules:
+    1. NEVER edit Triton-distributed-ascend source files directly:
+       third_party/ascend/Triton-distributed-ascend/ is a pinned nested
+       third-party git checkout (fetch/checkout each build; not tracked by
+       the parent repo).  The fix validator rejects direct TD source edits.
+    2. Persist EVERY TD source change in the source patch file under
+       third_party/ascend/patch/ (detected: {distributed_patch_files};
+       create {distributed_patch_target} if none exists).  Patch paths are
+       RELATIVE TO THE TD REPO ROOT (e.g. include/TritonDistributed/...,
+       lib/..., python/src/ir.cc, CMakeLists.txt), NOT prefixed with
+       third_party/ascend/Triton-distributed-ascend/.
+    3. Edit the patch file directly against the clean pinned baseline:
+       - read baseline with `git -C third_party/ascend/Triton-distributed-ascend
+         show HEAD:<path>` (verify HEAD matches the pin commit; do not use a
+         dirty build-applied worktree as baseline);
+       - generate unified diff sections in a temp dir and splice only the
+         target file's section into the patch (preserve other sections, exact
+         hunk headers/context/counts);
+       - verify clean-baseline `git apply --check` for all paths the patch
+         touches using a temp dir populated from `git -C <TD> show HEAD:<path>`.
+       - Do NOT reintroduce inline rewrite tables (e.g. _TD_SOURCE_REWRITES /
+         _patch_distributed_sources); the source patch file is the source of
+         truth.
+    4. Wire patch application in third_party/ascend/build/setup_patch.py:
+       _ensure_distributed_submodule() must, after clone/fetch/checkout pin,
+       restore the patch-touched TD files to pinned HEAD, remove any
+       patch-created untracked files, and `git apply` the patch inside the TD
+       directory (mirror _apply_npuir_patch; skip cleanly if patch absent;
+       fail loudly if apply fails).  Keep it idempotent across rebuilds.  If
+       this helper is missing, add it as part of the fix — setup_patch.py is
+       editable (third_party/ascend/build/); setup.py is NOT.
+    5. Report the patch file (and setup_patch.py if edited) in
+       modified_files.txt / commit_files.txt; NEVER list TD source files.
+       The workflow stages new *.patch under third_party/ascend/patch/
+       automatically (except llvm_patch_*).
+    6. Existing test behavior MUST NOT change: do NOT add/remove/edit pytest
+       skips, params, assertions or skip markers in existing tests because TD
+       is enabled.  Fix real TD/plugin/backend/patch root causes instead.
+       TD Ascend tests (if configured via TA_TEST_DIR / TA_EXTRA_TEST_DIRS /
+       TA_TEST_COMMANDS) live at
+       third_party/ascend/Triton-distributed-ascend/python/triton_dist/test/ascend
+       (markers ci/dist; -m dist needs multi-NPU/HCCL); fixes to TD test files
+       also go through the TD source patch, never direct edits, and do not
+       change default tests' behavior.
+    7. Record TD adaptation in step_summary.md under "Ascend Backend
+       Adaptation" (upstream change -> TD patch file + setup_patch wiring).
+
 ── report mode ────────────────────────────────────────────────────
 
   Trigger: {mode} is "report" (sync complete, generate PR description).
@@ -328,6 +408,43 @@ The active mode is: {mode}
 
   Generate the PR description to {step_dir}/step_summary.md with these
   sections (write in English — this goes to a GitHub PR):
+
+    ## Open Items  (OPTIONAL — if present, MUST be the VERY FIRST section,
+                    before ## Summary; OMIT entirely if there are none)
+    When step summaries / sync results contain legacy or follow-up items
+    (manual adaptation required, temporary compatibility layers/patches,
+    deleted frontend op preservation, unsupported frontend-behavior
+    fallbacks, grouped skipped-test follow-ups with forward-adaptation
+    tasks, Triton-distributed patch follow-ups, etc.), put a concise
+    English table at the very top of the PR description:
+
+      ## Open Items
+
+      | # | Item | Follow-up |
+      |---|------|-----------|
+      | 1 | <concise English item> | <required follow-up / what must be done next> |
+
+    Example:
+      ## Open Items
+
+      | # | Item | Follow-up |
+      |---|------|-----------|
+      | 1 | `create_store` / `StoreOp` compatibility layer | Upstream changed the `StoreOp` definition; keep old-definition compatibility parameters for now and remove them after forward support is implemented. |
+      | 2 | `create_load` / `LoadOp` compatibility layer | Same root cause as `create_store`; remove after forward support for `LoadOp` is implemented. |
+
+    - Number rows from 1; keep each item and follow-up concise in English;
+      use backticks for code identifiers; do not hard-wrap inside a table
+      row/cell.
+    - You may group related skipped tests/items that share the same root
+      cause or follow-up into one row (do not copy hundreds of skip lines
+      into the table; summarize by group and keep detailed node ids in
+      `## Known Issues / Skipped Tests`).
+    - This section is NOT mandatory: if there are no open/legacy items,
+      omit the whole `## Open Items` section (do not write an empty table
+      or "None").
+    - The table is a top-level summary; keep the detailed
+      `## Manual Adaptation Required` and `## Known Issues / Skipped Tests`
+      sections below when applicable.
 
     ## Summary
     - Upstream Triton commits synced: {upstream_commits_count} commits
@@ -352,7 +469,8 @@ The active mode is: {mode}
     - Collect every "Ascend Backend Adaptation" entry from the step
       summaries and group them by adaptation type (upstream API /
       signature changes, attribute / op renames, deleted frontend ops,
-      LLVM version changes, setup.py syncs, patch adjustments).
+      LLVM version changes, Triton-distributed build/patch adaptations,
+      setup.py syncs, patch adjustments).
     - For each entry list: the upstream change that triggered it
       (commit SHA or file/API), the Ascend-side files changed, and the
       adaptation made.
@@ -422,11 +540,15 @@ The active mode is: {mode}
     - Keep it concise but thorough — reviewers depend on this
     - FORMATTING (GitHub renders hard line breaks as visible breaks):
       do NOT hard-wrap or insert manual line breaks inside a sentence,
-      clause, or a single bullet/list item. Write each paragraph and each
-      bullet/list item as ONE continuous line and let GitHub wrap it
-      automatically. Keep inline code/backticks on the same line as their
-      sentence. Use blank lines only between paragraphs/sections/list
-      blocks; never split a list item across multiple lines.
+      clause, or a single bullet/list item or a Markdown table row/cell.
+      Write each paragraph, bullet/list item, and table row as ONE
+      continuous line and let GitHub wrap it automatically. Keep inline
+      code/backticks on the same line as their sentence. Use blank lines
+      only between paragraphs/sections/list blocks; never split a list
+      item or table row across multiple lines.
+    - If `## Open Items` exists, it MUST be the first section of the PR
+      description (before `## Summary`), written in English as a Markdown
+      table; omit it completely when there are no open/legacy items.
 
 ── conflict mode ──────────────────────────────────────────────────
 
@@ -1094,11 +1216,16 @@ The active mode is: {mode}
          frontend op code or patch version adaptation) — include BOTH the
          new path and the deleted old path for renames — NEVER
          llvm_patch_*.patch
+       - any Triton-distributed source patch created/updated during the fix
+         (e.g. third_party/ascend/patch/triton-distributed-ascend.patch) and
+         third_party/ascend/build/setup_patch.py when its apply wiring changed
        - EXCLUDE every file listed in patch_touched_parent /
          patch_touched_submodule — patch-applied content and
          submodule source edits must never be committed (the
          submodule edits live in the regenerated npuir patch; restored
          frontend op edits live in the regenerated TA source patch)
+       - EXCLUDE third_party/ascend/Triton-distributed-ascend/** (pinned
+         third-party checkout; changes live in its source patch file)
        - EXCLUDE build/test artifacts, logs, and temp files
     3. Write {step_dir}/commit_message.txt — a ONE-LINE commit
        subject describing the fixes (under 72 characters, no "fix:"
@@ -1255,6 +1382,14 @@ The active mode is: {mode}
          the backend still uses (unknown op / missing symbol traced to
          include/triton/Dialect/Triton/IR/*.td) →
          apply the "deleted frontend op strategy" section above
+       - Build/CMake/compile/test errors originating from the pinned
+         Triton-distributed-ascend checkout or TritonDistributed target
+         (paths under third_party/ascend/Triton-distributed-ascend/... or
+         triton_dist) → apply the "Triton-distributed build & source patch"
+         section above: fix via third_party/ascend/patch/
+         triton-distributed-ascend.patch + setup_patch.py apply wiring;
+         never edit TD source directly, never disable TRITON_BUILD_TD, and
+         never alter existing test cases' behavior
        - Upstream removed a frontend op or switched it to a soft/composed
          lowering (e.g. tl.cat: TT_CatOp removed, frontend now emits
          join -> trans -> reshape) and Ascend's old backend lowering /
@@ -1395,6 +1530,13 @@ The active mode is: {mode}
          behavior changes are implemented in
          third_party/ascend/build/setup_patch.py via monkey patch, not by
          editing setup.py (only the two existing hook calls stay in setup.py)
+       - Confirm NO direct edits under
+         third_party/ascend/Triton-distributed-ascend/ were left; any TD
+         source change is carried in third_party/ascend/patch/
+         triton-distributed-ascend.patch (paths relative to TD root), clean
+         pinned baseline `git apply --check` passes, and setup_patch.py
+         restores/applies it after checkout; existing test case behavior
+         was not changed for TD
        - NEVER edit community files under python/triton/ (except extension/,
          runtime/code_cache.py, runtime/libentry.py); in particular
          python/triton/runtime/autotuner.py must stay byte-identical to its
@@ -1537,6 +1679,11 @@ The active mode is: {mode}
       third_party/ascend/build/setup_patch.py monkey patch (prepare/activate/
       patch_module, CMakeBuild/global overrides). setup.py only keeps
       upstream content + the two existing Ascend hook calls.
+    - Triton-distributed build error (Triton-distributed-ascend/... or
+      TritonDistributed/CMake/pybind/nanobind errors) → fix compatibility via
+      third_party/ascend/patch/triton-distributed-ascend.patch (paths relative
+      to TD repo root) + setup_patch.py restore/apply wiring; never direct-edit
+      TD source, never disable TRITON_BUILD_TD, never change existing tests.
     - CMakeLists.txt changes → Ascend CMake changes go into TA source patches / third_party/ascend/ (never direct-edit upstream CMakeLists.txt)
 
   ── TEST-FAILURE-ONLY: LLVM/MLIR Op name swap in generated IR ──────────
@@ -1608,8 +1755,11 @@ The active mode is: {mode}
     LLVM project path:     {llvm_project_path}
     npuir patch file(s):   {npuir_patch_files}
     triton-ascend patch(es): {triton_patch_files}
+    Triton-distributed pin: {distributed_pin}
+    TD source patch(es):    {distributed_patch_files}
     suggested npuir target: {npuir_patch_target}
     suggested triton target: {triton_patch_target}
+    suggested TD patch:     {distributed_patch_target}
 
 ━━━ REFERENCE FILES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
@@ -1663,6 +1813,12 @@ The active mode is: {mode}
         triton-ascend-<ver>.patch (or triton-ascend-main.patch), update
         setup_patch.py / repo references, remove old files
       — USE FOR: LLVM/Triton version bump patch naming/content adaptation
+  {reference_dir}/09-triton-distributed-build-and-patch.md
+      — Triton-distributed third-party module build with TRITON_BUILD_TD=ON,
+        pinned checkout, triton-distributed-ascend.patch source patch and
+        setup_patch.py apply wiring, TD tests without changing existing
+        test behavior
+      — USE FOR: TritonDistributed build/fix adaptation
 
 ━━━ RULES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 

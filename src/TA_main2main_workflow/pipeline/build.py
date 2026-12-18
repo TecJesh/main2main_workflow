@@ -22,7 +22,7 @@ from TA_main2main_workflow.utils.config import TAConfig
 from TA_main2main_workflow.utils.context import WorkflowContext
 from TA_main2main_workflow.utils.logging import get_logger
 from TA_main2main_workflow.utils.tracker import timed
-from TA_main2main_workflow.utils.git import run_git, stream_cmd
+from TA_main2main_workflow.utils.git import run_git, run_git_no_check, stream_cmd
 from TA_main2main_workflow.utils import (
     BUILD_RESULT_FILE,
     STEPS_DIR,
@@ -245,7 +245,7 @@ def build_triton(
         "TRITON_BUILD_WITH_CCACHE": "true",
         "TRITON_BUILD_WITH_CLANG_LLD": "true",
         "TRITON_BUILD_PROTON": "OFF",
-        "TRITON_BUILD_TD": "OFF",
+        "TRITON_BUILD_TD": "ON",
         "DEBUG": "1",
         "TRITON_WHEEL_NAME": "triton-ascend",
         "TRITON_APPEND_CMAKE_ARGS": "-DTRITON_BUILD_UT=ON",
@@ -275,6 +275,14 @@ def build_triton(
         ctx.ta_patch_touched_files,
         ctx.ta_patch_submodule_files,
     )
+    # Reset the pinned Triton-distributed nested checkout before each build:
+    # direct source edits there are never a valid fix (all TD adaptations
+    # must live in third_party/ascend/patch/triton-distributed-ascend.patch
+    # and are re-applied by setup_patch.py after checkout).
+    td_path = ascend_path / "third_party/ascend/Triton-distributed-ascend"
+    if (td_path / ".git").exists():
+        run_git_no_check(td_path, "checkout", "-f", "HEAD")
+        run_git_no_check(td_path, "clean", "-fd")
 
     log.section("Build Triton-Ascend")
     log.info(f"Running: {python_exe} setup.py install")

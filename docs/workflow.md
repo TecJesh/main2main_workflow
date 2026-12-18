@@ -117,6 +117,11 @@ Layer 3: 实际验证
 | `SKIP_BASELINE_LLVM` | `false` | 跳过基线 LLVM 编译（已有 LLVM 时使用） |
 | `SKIP_LLVM_REBUILD` | `false` | 跳过 LLVM 版本变更时的重编译 |
 
+> 构建固定开启 `TRITON_BUILD_TD=ON`：会通过 `setup_patch.py` clone/fetch 并构建 pinned
+> `third_party/ascend/Triton-distributed-ascend`（`TritonDistributed` 插件 + `triton_dist`
+> 包）；对 TD 模块的适配只能以 `third_party/ascend/patch/triton-distributed-ascend.patch`
+> 承载并由 `setup_patch.py` 应用，详见 `reference/09-triton-distributed-build-and-patch.md`。
+
 ### 测试目录（可插拔）
 | 变量 | 默认值 | 说明 |
 |------|--------|------|

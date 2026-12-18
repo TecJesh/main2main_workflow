@@ -65,6 +65,7 @@ Common code-bug mechanisms in Triton-Ascend:
 - `TypeError` → upstream changed a function/method signature
 - `NotImplementedError` → new abstract method on a base class that Ascend overrides
 - CMake/build errors → upstream changed build configuration, CMake variables, or file locations (setup behavior changes go into `third_party/ascend/build/setup_patch.py` monkey patch, never edit community `setup.py`)
+- Triton-distributed build/CMake/link errors (`third_party/ascend/Triton-distributed-ascend/...`, `TritonDistributed`, `triton_dist`) → pinned third-party checkout built with `TRITON_BUILD_TD=ON`; fix compatibility via `third_party/ascend/patch/triton-distributed-ascend.patch` (paths relative to TD repo root) + `setup_patch.py` restore/apply after checkout; never direct-edit TD source, never disable `TRITON_BUILD_TD`, never alter existing test behavior. See `09-triton-distributed-build-and-patch.md`.
 - Compilation errors in `third_party/ascend/` → upstream changed C++ interfaces that Ascend backend implements
 - **LLVM/MLIR API changes** → the most common cause of build errors. When
   upstream bumps its pinned LLVM (`cmake/llvm-hash.txt` or `cmake/llvm-info.json`), the Ascend backend
@@ -137,6 +138,12 @@ Apply the smallest triton-ascend change that restores compatibility:
 - Directly editable paths are ONLY: `third_party/ascend/`,
   `python/triton/extension/`, `python/triton/runtime/code_cache.py`, and
   `python/triton/runtime/libentry.py`.
+- `third_party/ascend/Triton-distributed-ascend/` is a pinned nested
+  third-party checkout (cloned/fetched by `setup_patch.py` when
+  `TRITON_BUILD_TD=ON`): do NOT direct-edit files there even though the path is
+  under `third_party/ascend/`; carry TD changes via
+  `third_party/ascend/patch/triton-distributed-ascend.patch` +
+  `setup_patch.py` apply wiring (see 09).
 - All other upstream paths — every other community file under `python/triton/`
   (especially `python/triton/runtime/autotuner.py`), plus `lib/`, `include/`,
   `bin/`, `python/src/`, `python/build_helpers.py`, `CMakeLists.txt`,

@@ -72,9 +72,9 @@
 
 ### [07-sync-code-constraints.md](./07-sync-code-constraints.md)
 **同步代码约束与检视经验精简清单（所有 conflict / fix / setup_sync / patch_fix / adapt 模式必读）**
-- 上游路径零侵入（仅 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` 可直接改；社区文件如 `runtime/autotuner.py` 是只读基线，适配写入对应 patch（dev 行为写 `triton-ascend-dev-<ver>.patch`）；`setup.py` 是只读社区构建入口，只保留上游内容 + 两个既有 hook，所有 Ascend setup/构建行为改动走 `third_party/ascend/build/setup_patch.py` monkey patch，fix/conflict 禁止改 setup.py）、每次同步后 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零 + 干净基线 `git apply --check` 全通过才提交、版本事实以仓库配置为准、LLVM 兼容宏仅 AscendNPU-IR 使用、上游行为变化 ≠ 格式改动
+- 上游路径零侵入（仅 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` 可直接改；社区文件如 `runtime/autotuner.py` 是只读基线，适配写入对应 patch（dev 行为写 `triton-ascend-dev-<ver>.patch`）；`setup.py` 是只读社区构建入口，只保留上游内容 + 两个既有 hook，所有 Ascend setup/构建行为改动走 `third_party/ascend/build/setup_patch.py` monkey patch，fix/conflict 禁止改 setup.py；`third_party/ascend/Triton-distributed-ascend/` 是 pinned 第三方 checkout，改动只能写入 `triton-distributed-ascend.patch` 并由 setup_patch.py 应用）、每次同步后 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零 + 干净基线 `git apply --check` 全通过才提交、版本事实以仓库配置为准、LLVM 兼容宏仅 AscendNPU-IR 使用、上游行为变化 ≠ 格式改动
 - 移除特性 / 前端/运行时行为变更：skip 保留 + 真实 reason + 全平台（A2/A3/950/A5）无条件 skip（不能只在 A3 上 skipif/xfail）+ 后续正向适配记录（不生硬改用例/不加 inductor workaround/不静默删参数）；前端 op 删除/软实现不得自行实现新 lowering/rewrite（只能回退旧定义兼容或下线旧实现+skip+记录人工支持）；注释规范、上游校验/断言变更对 block launch 的影响
-- PR 描述句子/列表项不硬换行；详细做法归并到 01/03/06/08 等专题文档
+- PR 描述格式：句子/列表项/表格行不硬换行；有遗留事项时在最开头写英文 `## Open Items` 表（`# | Item | Follow-up`），无则省略；详细做法归并到 01/03/06/08/09 等专题文档
 
 ### [08-patch-version-adaptation.md](./08-patch-version-adaptation.md)
 **LLVM / Triton 版本升级时的 patch 命名与内容适配**
@@ -85,6 +85,13 @@
 - 维护 `setup_patch.py` 路径 / CMake 参数与仓内全部旧文件名引用，自检 `git grep` 与 `git status`
 - §4 社区基线只读与 patch 编辑/验证：不直接改社区源码（如 `autotuner.py`），以新基线生成 patch 并用干净基线 `git apply --check` 验证；提交前 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零
 - LLVM 兼容宏仅用于 AscendNPU-IR / npuir adapter patch / 顶层 CMake NPUIR option；非 NPUIR 的 Ascend Pass/方言/costmodel 直接适配高版本 LLVM 语法
+
+### [09-triton-distributed-build-and-patch.md](./09-triton-distributed-build-and-patch.md)
+**Triton-Distributed 构建、测试与源码 Patch 指南**
+- `TRITON_BUILD_TD=ON` 构建机制：`setup_patch.py::_ensure_distributed_submodule()` clone/fetch/checkout pinned TD commit，CMake 构建 `TritonDistributed` 插件与 TD targets，打包 `triton_dist`
+- TD 源码改动必须以 `third_party/ascend/patch/triton-distributed-ascend.patch`（路径相对 TD repo root）承载，并在 `setup_patch.py` checkout pin 后恢复文件 + `git apply`；禁止直接编辑 TD pin checkout、禁止关闭 TD 构建、禁止改 setup.py
+- 保持既有测试用例行为不变；TD Ascend 测试位于 TD `python/triton_dist/test/ascend`，可通过 TA_TEST_* 配置追加运行
+- clean pinned baseline `git apply --check` 验证与自检清单
 
 ---
 

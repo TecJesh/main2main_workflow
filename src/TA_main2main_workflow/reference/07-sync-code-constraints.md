@@ -24,6 +24,15 @@ conflict 阶段禁止修改 setup.py 内容；setup_sync 中仅当上游移动�
 最小重锚这两行调用，不得向 setup.py 添加任何 Ascend 逻辑（review lesson，PR #3954：
 在 setup.py 加 pybind11 CMake plumbing 被要求迁移到 Ascend patch / setup_patch）。
 
+`third_party/ascend/Triton-distributed-ascend/` 同样是**只读 pin checkout**
+（`TRITON_BUILD_TD=ON` 时由 `setup_patch.py::_ensure_distributed_submodule()`
+clone/fetch/checkout 到 pin commit，不属于父仓库跟踪内容）：禁止直接编辑 TD 源码；
+所有 TD 改动必须写入 `third_party/ascend/patch/triton-distributed-ascend.patch`
+（路径相对 TD repo root），并由 `setup_patch.py` 在 checkout pin 后恢复文件并
+`git apply`；若应用逻辑缺失需在 `third_party/ascend/build/setup_patch.py` 补齐。
+不要关闭 `TRITON_BUILD_TD`，不要通过改测试用例/skip 掩盖 TD 构建问题。详见
+[09-triton-distributed-build-and-patch.md](./09-triton-distributed-build-and-patch.md)。
+
 **社区文件绝不能在 worktree 中直接编辑或提交**：包括 `python/triton/` 除上述三个
 Ascend-owned 例外外的全部文件（典型如 `python/triton/runtime/autotuner.py`），以及
 `lib/`、`include/`、`bin/`、`python/src/`、`python/build_helpers.py`、`CMakeLists.txt`
@@ -169,8 +178,30 @@ conversion pass（如 `matchCatPointerParts`、`parseJoin/parseTrans` 等）。�
 
 ## 7. PR 描述格式（report mode）
 
-GitHub 会把硬换行渲染成可见断行：一句话、一条 bullet/列表项写成**连续的一行**，不要
-手动折行；行内代码不要拆行；只在段落/章节/列表块之间空行。
+GitHub 会把硬换行渲染成可见断行：一句话、一条 bullet/列表项、表格 row/cell 写成
+**连续的一行**，不要手动折行；行内代码不要拆行；只在段落/章节/列表块之间空行。
+
+### 7.1 Open Items（遗留事项）表（可选，有则放 PR 描述最开头）
+
+若本次同步存在遗留事项（manual adaptation、临时兼容层/patch、删除前端 op 保留、
+前端行为变更不支持项、需要后续正向适配的 grouped skipped tests、TD patch 后续项等），
+report mode 必须在 PR 描述**最开头**（`## Summary` 之前）用英文输出表格：
+
+```markdown
+## Open Items
+
+| # | Item | Follow-up |
+|---|------|-----------|
+| 1 | `create_store` / `StoreOp` compatibility layer | Upstream changed the `StoreOp` definition; keep old-definition compatibility parameters for now and remove them after forward support is implemented. |
+| 2 | `create_load` / `LoadOp` compatibility layer | Same root cause as `create_store`; remove after forward support for `LoadOp` is implemented. |
+```
+
+- 表头英文：`# | Item | Follow-up`（或等义英文列如 `Open Item`/`Next Step`，保持表格格式）。
+- 每行一个事项，编号从 1 开始；同一根因/后续处理的跳过用例可合并为一行，详细 node id
+  放在 `## Known Issues / Skipped Tests`。
+- 表格只是顶部摘要，下方仍保留详细的 `## Manual Adaptation Required` 和
+  `## Known Issues / Skipped Tests`。
+- **非强制**：没有遗留事项时完全省略 `## Open Items` 小节，不写空表或 `None`。
 
 ---
 
@@ -178,6 +209,7 @@ GitHub 会把硬换行渲染成可见断行：一句话、一条 bullet/列表�
 
 - [ ] 除 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` 外，无上游源码直接修改；社区文件（尤其 `python/triton/runtime/autotuner.py`）保持上游基线逐字一致；
 - [ ] fix/conflict 中未修改 `setup.py`；setup.py 仅保留上游内容 + 两个既有 Ascend hook 调用，所有 Ascend setup/构建行为均通过 `third_party/ascend/build/setup_patch.py` monkey patch 实现（未在 setup.py 加 pybind11/nanobind/CMake args/方法等逻辑）；setup_sync 仅可能重锚 hook 行；
+- [ ] 未直接编辑 `third_party/ascend/Triton-distributed-ascend/` 源码；TD 适配写在 `third_party/ascend/patch/triton-distributed-ascend.patch`（路径相对 TD 根目录）且 setup_patch.py 在 checkout pin 后恢复并应用该 patch；patch 在 clean pin 基线上 `git apply --check` 通过；未关闭 `TRITON_BUILD_TD`、未改动既有测试行为；
 - [ ] 每次同步提交前 `git diff <UPSTREAM_REF> HEAD -- python/` 越界社区文件为 0；所有受管 patch（含 `triton-ascend-dev-*.patch`）已按新基线重新生成/校验并在干净基线副本上通过 `git apply --check`；
 - [ ] 版本号/宏/选项/patch 文件名与仓库配置一致，patch 变更符合 08 文档；
 - [ ] LLVM 兼容宏（`LLVM_MAJOR_VERSION_<N>_COMPATIBLE` / `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` / TableGen feature flags）仅用于 AscendNPU-IR 构建链路，未在 costmodel/TritonAscend 方言/Ascend Pass 等非 NPUIR 目录新增或传播；
@@ -187,4 +219,5 @@ GitHub 会把硬换行渲染成可见断行：一句话、一条 bullet/列表�
 - [ ] 对前端删除 op / 切换软实现（如 cat -> join/trans/reshape），没有自行实现新的 lowering/rewrite/pattern matcher；只按 A 回退旧定义/旧路径兼容，或 B 下线旧实现 + 全平台 skip + 记录人工正向支持；
 - [ ] 注释只写最终行为与原因，数字/枚举/版本与代码一致；
 - [ ] 上游校验/断言变化已评估 block launch 影响并按需兜底；
-- [ ] PR 描述句子/列表项未手动换行。
+- [ ] PR 描述句子/列表项/表格行未手动换行。
+- [ ] 若存在遗留事项，PR 描述最开头有英文 `## Open Items` 表格（`# | Item | Follow-up`）；若不存在则省略该小节。

@@ -16,7 +16,11 @@ to likely triton-ascend files.
 > `CMakeLists.txt`, and `setup.py` (read-only community build entry; all
 > Ascend setup/build behavior changes go through
 > `third_party/ascend/build/setup_patch.py` monkey patch, never setup.py
-> logic). Even files in
+> logic). `third_party/ascend/Triton-distributed-ascend/` is a pinned
+> third-party nested checkout (built when `TRITON_BUILD_TD=ON`) and is NOT a
+> direct-edit target despite its path — TD fixes go into
+> `third_party/ascend/patch/triton-distributed-ascend.patch` applied by
+> `setup_patch.py` after checkout (see 09). Even files in
 > `patch_touched_parent` must NOT be edited in source; write adaptations
 > into the owning patch under `third_party/ascend/patch/`
 > (`triton-ascend-dev-<ver>.patch` for dev-only behavior, else
@@ -63,6 +67,9 @@ to likely triton-ascend files.
 | Ascend NPU backend (C++), build, tests, patches | `third_party/ascend/` |
 | Ascend kernel library | `third_party/ascend/kernels/` |
 | Ascend unit tests (pytest) | `third_party/ascend/unittest/pytest_ut/` |
+| Triton-distributed third-party module (pinned checkout; changes via source patch) | `third_party/ascend/Triton-distributed-ascend/` (tests: `python/triton_dist/test/ascend/`) |
+| Triton-distributed source patch | `third_party/ascend/patch/triton-distributed-ascend.patch` |
+| Triton-distributed setup/build integration | `third_party/ascend/build/setup_patch.py` (`_ensure_distributed_submodule`), `third_party/ascend/CMakeLists.txt` (`TRITON_BUILD_TD`) |
 | Top-level CMake | `CMakeLists.txt` |
 | Version tracking | `version.txt` |
 
