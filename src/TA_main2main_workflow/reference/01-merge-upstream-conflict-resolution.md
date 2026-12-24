@@ -53,6 +53,15 @@ Phase 3: 3.4.x → 3.5.x（最终阶段）
 2. **适配 Ascend 后端到新架构** — 修改 Ascend 代码以适配新 API
 3. **保留 Ascend 特有功能** — NPU 相关的编译流程、算子等
 4. **回退上游不兼容的变更** — 仅在 Ascend 后端无法适配时使用 `git revert`
+5. **社区文件只读基线** — `python/triton/` 除 `extension/`、`runtime/code_cache.py`、
+   `runtime/libentry.py` 外的社区文件（典型如 `runtime/autotuner.py`），以及 `lib/`、
+   `include/`、`bin/`、`python/src/`、`python/build_helpers.py`、`CMakeLists.txt`
+   等上游路径，冲突时**逐字接受上游/incoming 版本**，不得直接保留 Ascend 改动作源码
+   diff（即使文件在 `patch_touched_parent` 中）。所有适配写入
+   `third_party/ascend/patch/*.patch`：dev-only 行为（如 `autotuner.py`）写
+   `triton-ascend-dev-<ver>.patch`，一般适配写主 patch；按新基线重新生成并在干净
+   基线副本上通过 `git apply --check`。HEAD 中社区文件一旦改脏，`setup_patch.py`
+   的 `checkout_file + git apply` 必然失败。
 
 ### 2.2 冲突分类与处理策略
 
@@ -217,14 +226,25 @@ git merge <upstream-triton-commit> --no-commit
 git diff --name-only --diff-filter=U
 
 # 4. 分类处理冲突
-# - third_party/ascend/**     → 需要手动适配 Ascend 后端
-# - python/triton/language/** → 保留上游 + 适配 Ascend 钩子
-# - 其他冲突文件              → 通常保留上游版本
+# - third_party/ascend/**     → 可直接编辑，适配 Ascend 后端
+# - python/triton/extension/、python/triton/runtime/code_cache.py、
+#   python/triton/runtime/libentry.py → 可直接编辑
+# - setup.py → 只读社区构建入口：保留上游内容 + 两个既有 Ascend hook 调用；
+#   不添加任何 Ascend build/CMake/pybind11 逻辑（行为改动走 setup_patch.py monkey patch）
+# - 社区上游文件（python/triton 其余文件如 runtime/autotuner.py、lib/、include/、
+#   python/src/、python/build_helpers.py、CMakeLists.txt 等）
+#   → 逐字接受上游/incoming 版本；适配写入 third_party/ascend/patch/*.patch
+#     （dev-only 行为写 triton-ascend-dev-<ver>.patch），基于新基线生成，
+#     在干净基线副本上 git apply --check 通过；不留下任何直接源码 diff
 
-# 5. 解决冲突后，验证编译
+# 5. 提交前基线门禁（冲突未提交用 MERGE_HEAD；提交后对比 HEAD^2/incoming）
+git diff MERGE_HEAD -- python/        # 越界社区文件必须为 0 行
+# 对全部受管 patch 在干净基线副本上逐一 git apply --check
+
+# 6. 解决冲突后，验证编译
 python setup.py build
 
-# 6. 验证提交
+# 7. 验证提交
 git commit -m "merge: upstream Triton <version>"
 ```
 
@@ -232,18 +252,37 @@ git commit -m "merge: upstream Triton <version>"
 
 | 文件/目录 | 冲突原因 | 处理方式 | 责任人 |
 |----------|---------|---------|--------|
-| `python/triton/language/semantic.py` | 上游 API 重构 | 保留上游，适配 Ascend 调用 | Frontend |
-| `python/triton/language/core.py` | 类型系统变更 | 保留上游，更新 Ascend 引用 | Frontend |
-| `python/triton/compiler/code_generator.py` | IR 生成逻辑变更 | 保留上游，适配 Ascend 扩展 | Compiler |
+| `python/triton/language/semantic.py` | 上游 API 重构 | 接受上游；Ascend 适配写入 TA source patch，勿直接改源文件 | Frontend |
+| `python/triton/language/core.py` | 类型系统变更 | 接受上游；Ascend 适配写入 TA source patch | Frontend |
+| `python/triton/compiler/code_generator.py` | IR 生成逻辑变更 | 接受上游；Ascend 适配写入 TA source patch | Compiler |
+| `python/triton/` 其余社区文件（典型：`python/triton/runtime/autotuner.py`） | 上游行为 / API 变更 | **只读基线**：逐字接受上游；dev-only 适配写入 `triton-ascend-dev-<ver>.patch`，一般适配写主 patch，勿直接改源码 | Frontend |
+| `python/triton/extension/*`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` | Ascend 扩展 / 运行时缓存 / 入口 | 可直接编辑（上游路径直接编辑例外） | Frontend |
 | `third_party/ascend/lib/TritonToLinalg/*` | MLIR API 变更 | 适配新 API | Backend |
 | `third_party/ascend/lib/TritonToUnstructure/*` | MLIR API 变更 | 适配新 API | Backend |
 | `third_party/ascend/backend/compiler.py` | 编译流程变更 | 保留 Ascend 流程 + 上游改进 | Compiler |
 | `third_party/ascend/triton_ascend.cc` | IR 构建器参数变更 | 添加新的 static 参数 | Backend |
-| `CMakeLists.txt` | 构建选项变更 | 保留上游 + Ascend 扩展宏 | Build |
-| `setup.py` | 依赖版本更新 / 构建入口 | 采用上游变更，同时保留 Ascend 构建钩子（`third_party/ascend/build` 的 prepare/activate）；解决编译报错时允许修改 | Build |
+| `lib/`、`include/triton/` | 上游 C++/头文件接口变更 | 接受上游；Ascend 适配写入 TA source patch / `third_party/ascend/`，勿直接改 | Backend |
+| `CMakeLists.txt` | 构建选项变更 | 接受上游；Ascend 扩展宏改动写入 TA source patch | Build |
+| `setup.py` | 依赖版本更新 / 构建入口 | **只读**：保留上游内容 + 两个既有 Ascend hook 调用；fix/conflict 不改内容，所有 Ascend setup/构建行为走 `third_party/ascend/build/setup_patch.py` monkey patch；setup_sync 仅可在上游移动锚点时最小重锚 hook 行 | Build |
 | `setup_ascend.py` | 旧分支的 Ascend 构建入口（当前分支已删除） | 当前分支无此文件；仅旧分支由 workflow 同步上游 setup.py 变更，保留 Ascend 特有逻辑 | Build |
 | `cmake/llvm-hash.txt` | LLVM 版本号变更（旧格式） | **直接采用上游版本**（该文件由上游维护） | Build |
 | `cmake/llvm-info.json` | LLVM 版本号变更（新格式，取 `llvm_hash` 字段） | **直接采用上游版本**（该文件由上游维护） | Build |
+
+> 上游路径约束：除 `third_party/ascend/` 外，仅 `python/triton/extension/`、
+> `python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py`
+> 允许直接修改；`setup.py` 也是只读社区构建入口（仅保留上游内容 + 两个既有 Ascend
+> hook 调用，不得添加 Ascend 逻辑，行为改动通过 `setup_patch.py` monkey patch 实现）；
+> 其余上游路径都是**只读上游基线**（`python/triton/` 其余
+> 社区文件如 `runtime/autotuner.py`、`lib/`、`include/`、`bin/`、`python/src/`、
+> `python/build_helpers.py`、`CMakeLists.txt` 等），冲突时逐字接受上游，不得留下直接
+> 源码 diff。所需 Ascend 适配必须写入 `third_party/ascend/patch/` 下的 TA source patch
+> （dev-only 行为写 `triton-ascend-dev-<ver>.patch`，一般适配写 `triton-ascend-<ver>.patch`
+> / `triton-ascend-main.patch`；构建时由 `setup_patch.py` 应用）或在
+> `third_party/ascend/` 实现。patch 基于新基线生成并在干净基线副本上通过
+> `git apply --check`；每次同步提交前执行
+> `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零门禁（详见
+> [07-sync-code-constraints.md](./07-sync-code-constraints.md) 与
+> [08-patch-version-adaptation.md](./08-patch-version-adaptation.md) §4）。
 
 ### 4.3 setup.py 与 Ascend 构建钩子（当前分支）
 
@@ -252,13 +291,22 @@ git commit -m "merge: upstream Triton <version>"
 `third_party/ascend/build/`（主要是 `setup_patch.py` 的 `prepare` / `activate` /
 `patch_module` / `_build_setup_kwargs` / CMakeBuild 覆盖）。
 
+**`setup.py` 是只读社区构建入口（review lesson，PR #3954）**：fix/conflict 阶段
+禁止修改 setup.py 内容；不要把 pybind11/nanobind import、`get_*_cmake_args` 方法、
+CMake args、setup kwargs/packages/dependencies 等 Ascend 逻辑写进 setup.py；这些
+改动必须通过 `third_party/ascend/build/setup_patch.py` 的 monkey patch 实现
+（`prepare`/`activate`/`patch_module`、覆写/替换 `CMakeBuild` 或 setup globals）。
+`setup.py` 只保留上游内容 + 两个既有 hook 调用；setup_sync 仅当上游移动 hook 锚点时
+才允许最小重锚这两行调用（不得改动其他内容）。
+
 上游 `setup.py` 变更后，workflow 的 `setup_sync` 步骤会让 AI 对照上游 diff 检查
 该钩子层依赖的 setup.py 符号（`BackendInstaller`、`backends`、`CMakeBuild`、
 `download_and_copy_dependencies`、`get_base_dir`、`check_env_flag`、
 `get_triton_cache_path`、`is_offline_build`、`get_cmake_dir`、
 `get_packages`/`get_package_dirs`/`get_entry_points`、`setup()` 关键字参数、
 `python/build_helpers.py` 的 `get_llvm_package_info`/`Package`/`BuildHelperArgs`
-等），必要时调整钩子层；`setup.py` 本身只保留两个钩子调用和上游内容。
+等），必要时调整 `setup_patch.py` 钩子层；`setup.py` 本身只保留两个钩子调用和上游
+内容。
 
 ### 4.4 使用 `git blame` 定位问题
 
@@ -290,10 +338,11 @@ git log --oneline <upstream-3.2-ref>..<upstream-3.5-ref> -- <file>
 ### 5.2 DON'T
 
 1. **不要直接 git merge 上游 main** — 上游 main 可能包含不稳定的 API
-2. **不要删除上游的测试用例** — 用 `pytest.mark.skip` 标记暂时不支持的
-3. **不要随意回退上游变更** — 仅在 Ascend 后端无法适配时使用 revert
-4. **不要跟随上游删除前端 op 定义** — 上游删除 `.td` 中定义的 TritonOp、而 Ascend 后端仍依赖时，按 [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) 处置（保留后端 + op 恢复进 TA source patch + skip 测试 + PR 记录待人工适配）
-5. **不要跳过中间版本** — 3.2→3.5 直接跳会导致大量冲突难以定位
+2. **不要删除上游的测试用例** — 用 `pytest.mark.skip` 标记暂时不支持的（reason 写真实报错/上游变更，保留用例待复用）
+3. **不要直接修改上游路径** — 除 `third_party/ascend/`、`python/triton/extension/`、`python/triton/runtime/code_cache.py`、`python/triton/runtime/libentry.py` 外，不得直接改上游源码；`setup.py` 同样是只读社区构建入口（只保留上游内容 + 两个既有 Ascend hook 调用，行为改动通过 `setup_patch.py` monkey patch）；社区文件（含 `python/triton/runtime/autotuner.py`）是只读基线，适配写入对应 patch（dev-only 行为写 `triton-ascend-dev-<ver>.patch`），按新基线生成并确保干净基线 `git apply --check` 与 `git diff <UPSTREAM_REF> HEAD -- python/` 越界清零后才提交
+4. **不要随意回退上游变更** — 仅在 Ascend 后端无法适配时使用 revert
+5. **不要跟随上游删除前端 op 定义** — 上游删除 `.td` 中定义的 TritonOp、而 Ascend 后端仍依赖时，按 [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) 处置（保留后端 + op 恢复进 TA source patch + skip 测试 + PR 记录待人工适配）
+6. **不要跳过中间版本** — 3.2→3.5 直接跳会导致大量冲突难以定位
 
 ### 5.3 冲突预防
 

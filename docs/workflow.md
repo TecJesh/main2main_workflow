@@ -117,12 +117,43 @@ Layer 3: 实际验证
 | `SKIP_BASELINE_LLVM` | `false` | 跳过基线 LLVM 编译（已有 LLVM 时使用） |
 | `SKIP_LLVM_REBUILD` | `false` | 跳过 LLVM 版本变更时的重编译 |
 
+> 构建固定开启 `TRITON_BUILD_TD=ON`：会通过 `setup_patch.py` clone/fetch 并构建 pinned
+> `third_party/ascend/Triton-distributed-ascend`（`TritonDistributed` 插件 + `triton_dist`
+> 包）；对 TD 模块的适配只能以 `third_party/ascend/patch/triton-distributed-ascend.patch`
+> 承载并由 `setup_patch.py` 应用，详见 `reference/09-triton-distributed-build-and-patch.md`。
+
 ### 测试目录（可插拔）
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `TA_TEST_DIR` | `third_party/ascend/unittest/pytest_ut` | 主测试目录 |
-| `TA_EXTRA_TEST_DIRS` | (空) | 额外 pytest 目录，逗号/空格分隔 |
-| `TA_TEST_COMMAND` | (空) | 自定义测试命令（在 pytest ut 之后额外执行） |
+| `TA_TEST_DIR` | `third_party/ascend/unittest/pytest_ut` | 主 pytest 目标（目录、文件或 `file.py::test` node id；设为空字符串可跳过主 pytest） |
+| `TA_EXTRA_TEST_DIRS` | (空) | 额外 pytest 目标，逗号/空格分隔（同样支持目录/文件/node id） |
+| `TA_PRETEST_FILE` | `third_party/ascend/unittest/pytest_ut/test_add.py` | 每次测试前先跑的 smoke 用例路径；设为空字符串可关闭 pre-test |
+| `TA_TEST_COMMAND` | (空) | 旧版单条自定义测试命令（在 pytest ut 和 `TA_TEST_COMMANDS` 之后执行；输出记录在 `workspace/test-logs/test-output.log`，若带 `--junitxml=...` 也会解析） |
+| `TA_TEST_COMMANDS` | (空) | 多条自定义 shell 命令组合（推荐 JSON 字符串数组，支持多行脚本；也可每行一条）。每条命令独立执行并分别保存日志/结果：`test-cmd-<N>.log`、`test-result-cmd-<N>.json`；失败日志会全部传给 AI 修复。示例见下 |
+| `TA_SKIP_TEST_KEYWORDS` | `topk` | pytest `-k` 排除关键字（逗号/空格分隔；设为空可取消默认 topk 排除） |
+
+`TA_TEST_COMMANDS` 是**额外追加**的测试命令，不会影响默认 `pytest_ut`：不设置 `TA_TEST_DIR` 时，默认 `third_party/ascend/unittest/pytest_ut` 仍会先执行，然后才执行 `TA_TEST_COMMANDS` 中的每条命令（且 `TA_PRETEST_FILE` 默认的 `test_add.py` smoke 检查也照常执行）。`TA_TEST_DIR` 和 `TA_PRETEST_FILE` 是相互独立的，不需要配套设置；只有当你明确想关闭默认 `pytest_ut` 时，才需要设置 `TA_TEST_DIR=""`（若同时不想跑 `test_add.py` 预检，再设置 `TA_PRETEST_FILE=""`）。
+
+默认保留 `pytest_ut` 并额外运行 pytest docs 示例、autotune_ut、lit 测试的示例：
+
+```bash
+export TA_TEST_COMMANDS='[
+  "pytest -n 8 --dist=loadfile --import-mode=importlib --override-ini=\"python_files=triton.*.py\" docs/zh/python-api/_examples/",
+  "pytest -sv -n 4 third_party/ascend/unittest/autotune_ut/",
+  "TEST_MLIR_DIR=$(ls -d build/cmake.*/third_party/ascend/unittest | head -1)\nlit -v \"$TEST_MLIR_DIR\""
+]'
+```
+
+若只想运行这些额外命令、不跑默认 `pytest_ut` 和 pre-test，才额外加：
+
+```bash
+export TA_TEST_DIR=""
+export TA_PRETEST_FILE=""
+```
+
+执行顺序始终为：pre-test（默认 `test_add.py`）→ 默认/配置的 primary pytest（默认 `pytest_ut`）→ `TA_EXTRA_TEST_DIRS` → `TA_TEST_COMMANDS` → 旧版 `TA_TEST_COMMAND`。
+
+每条命令都以 `bash -c` 在 triton-ascend 仓库根目录执行；若失败，该命令的 `test-cmd-<N>.log`（完整 stdout/stderr）、可选的 `--junitxml` 文件以及 `test-result-cmd-<N>.json` 会加入 AI 的 `error_logs`；重试修复后会重新执行全部命令。
 
 ### AI & 重试
 | 变量 | 默认值 | 说明 |
@@ -143,7 +174,7 @@ Layer 3: 实际验证
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `TA_SINGLE_STEP_MODE` | `true` | 单步模式 |
-| `TA_RESUME` | `false` | 从缓存恢复（跳过已完成的步骤） |
+| `TA_RESUME` | `false` | 断点续跑（基于当前工作分支；检查点+git探测跳过已完成步骤/阶段，从断点继续） |
 | `PYTHON` | `python3` | Python 解释器 |
 | `CONDA_ENV` | `ta-upgrade` | Conda 环境名 |
 | `TA_MAIN2MAIN_WORKSPACE` | `./workspace` | 工作区目录 |
@@ -162,4 +193,5 @@ ta-kickoff [选项]
   --test-procs N                并行测试数
   --extra-test-dirs DIRS        额外测试目录（逗号分隔）
   --test-command CMD            自定义测试命令
+  --resume                      断点续跑（等价于 TA_RESUME=true）
 ```

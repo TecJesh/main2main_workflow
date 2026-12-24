@@ -91,6 +91,8 @@ def ai_fix(
                 "triton_path": ctx.triton_ascend_path,
                 "reference_dir": _REF,
                 "mode": mode,
+                "merge_mode": ctx.merge_mode,
+                "base_rev": ctx.step_start_ascend_head,
                 "error_logs": json.dumps(ctx.fix_errors, ensure_ascii=False),
                 "target_commit": ctx.target_commit,
                 "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",
@@ -107,6 +109,7 @@ def ai_fix(
                 "patch_touched_submodule": json.dumps(
                     ctx.ta_patch_submodule_files, ensure_ascii=False
                 ),
+                "llvm_project_path": str(config.llvm_project),
             }
         )
 
@@ -137,7 +140,13 @@ def ai_fix(
         # being committed directly.
         op_restore = _read_ai_op_restore_files(step_dir)
 
-        is_valid, reason = validate_fix(ascend_path, pre_files, ai_edits, op_restore)
+        is_valid, reason = validate_fix(
+            ascend_path,
+            pre_files,
+            ai_edits,
+            op_restore,
+            ctx.ta_patch_touched_files,
+        )
         if not is_valid:
             log.warning(f"Fix validation FAILED: {reason}")
             log.warning("Reverting invalid changes...")
@@ -175,16 +184,34 @@ def ai_fix(
         return ctx.copy_with(last_fix_modified_files=[], last_fix_op_restore_files=[])
 
 
-# Paths AI is allowed to modify when fixing test failures.
-# Build fixes are restricted to third_party/ascend/ plus the Ascend
-# build entry (setup.py) — triton-ascend builds via
-# `setup.py install`, so build fixes may legitimately touch it.
+# Directly editable paths when solving issues.
+# Upstream paths outside third_party/ascend/ are patch-managed and must
+# NOT be edited directly — adaptations go into the managed TA source
+# patches under third_party/ascend/patch/.  The ONLY direct-edit
+# exceptions are python/triton/extension/,
+# python/triton/runtime/code_cache.py, and
+# python/triton/runtime/libentry.py.  setup.py is NOT editable: it is a
+# community build entry carrying only the two pre-existing Ascend hook
+# calls; all Ascend setup/build behavior changes go through the
+# third_party/ascend/build/setup_patch.py monkey-patch hook layer.
 _ALLOWED_FIX_PREFIXES = [
     "third_party/ascend/",
-    "python/triton/extension",
+    "python/triton/extension/",
+    "python/triton/runtime/code_cache.py",
     "python/triton/runtime/libentry.py",
-    "setup.py",
 ]
+
+# Vendor backends are never touched even if listed in a patch.
+_NEVER_EDIT_PREFIXES = (
+    "third_party/nvidia/",
+    "third_party/amd/",
+)
+
+# Pinned third-party Triton-distributed checkout (cloned/fetched by
+# setup_patch.py when TRITON_BUILD_TD=ON).  Source edits here are transient
+# and must be carried by third_party/ascend/patch/triton-distributed-ascend.patch
+# (applied by setup_patch.py after checkout), never reported as direct edits.
+_DISTRIBUTED_DIR = "third_party/ascend/Triton-distributed-ascend"
 
 # Frontend TritonOp definition paths where the AI may RESTORE deleted
 # op code under the deleted-frontend-op strategy (upstream deleted a
@@ -203,6 +230,7 @@ def validate_fix(
     pre_fix_files: set[str],
     modified_files: list[str],
     op_restore_files: list[str] | None = None,
+    patch_touched_files: list[str] | None = None,
 ) -> tuple[bool, str]:
     """Validate that AI fixes only touch allowed paths.
 
@@ -211,9 +239,18 @@ def validate_fix(
     ONLY under the op-restore prefixes — the workflow regenerates
     them into the TA source patches instead of committing them.
 
+    *patch_touched_files*: kept for signature compatibility only.
+    Community upstream files covered by a TA source patch are still
+    read-only baseline: the AI must edit the ``.patch`` file under
+    ``third_party/ascend/patch/`` instead of the source file (which
+    ``setup_patch.py`` restores from HEAD before applying patches).
+    The deleted-frontend-op restore via ``op_restore_files.txt`` is
+    the only sanctioned source-edit flow.
+
     Returns (is_valid, reason).
     """
     restore_set = set(op_restore_files or [])
+    del patch_touched_files  # intentionally not an edit allowance
     if not modified_files and not restore_set:
         return False, "No files were modified"
 
@@ -225,11 +262,35 @@ def validate_fix(
                     f"paths. Allowed: {', '.join(_OP_RESTORE_PREFIXES)}"
                 )
             continue
-        if not any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
+        if any(f.startswith(p) for p in _NEVER_EDIT_PREFIXES):
+            return False, f"File '{f}' is under a vendor backend path — never edit it"
+        if f == "setup.py":
             return False, (
-                f"File '{f}' is outside allowed paths. "
-                f"Allowed: {', '.join(_ALLOWED_FIX_PREFIXES)}"
+                "File 'setup.py' is a read-only community build entry — never "
+                "edit it directly. Implement Ascend setup/build behavior changes "
+                "via third_party/ascend/build/setup_patch.py monkey patch "
+                "(prepare/activate/patch_module, CMakeBuild/global overrides)"
             )
+        if f == _DISTRIBUTED_DIR or f.startswith(_DISTRIBUTED_DIR + "/"):
+            return False, (
+                f"File '{f}' is inside the pinned Triton-distributed-ascend "
+                "third-party checkout — never edit its source directly. Carry "
+                "TD changes in third_party/ascend/patch/"
+                "triton-distributed-ascend.patch (paths relative to the TD "
+                "repo root) and wire third_party/ascend/build/setup_patch.py "
+                "to restore touched TD files to pinned HEAD and git apply the "
+                "patch after checkout"
+            )
+        if any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
+            continue
+        return False, (
+            f"File '{f}' is outside allowed paths. "
+            f"Allowed: {', '.join(_ALLOWED_FIX_PREFIXES)} "
+            "(or op_restore_files.txt under the frontend op paths). "
+            "Community upstream files are read-only baseline — write "
+            "adaptations into third_party/ascend/patch/*.patch, never "
+            "edit the source file directly"
+        )
 
     # Op-restore claims that were not reported as modified are
     # suspicious too — reject them so patch regeneration never picks
@@ -374,6 +435,13 @@ def _revert_illegal_changes(repo: Path) -> None:
         run_git(repo, "clean", "-fd")
     except Exception as e:
         log.error(f"Failed to revert changes: {e}")
+    # The nested Triton-distributed checkout is a separate git repo not
+    # affected by parent-repo checkout/clean; restore it to its pinned HEAD
+    # so rejected direct TD source edits do not linger into the next build.
+    td = repo / _DISTRIBUTED_DIR
+    if (td / ".git").exists():
+        run_git_no_check(td, "checkout", "--", ".")
+        run_git_no_check(td, "clean", "-fd")
 
 
 def _detect_ascend_npu_ir_errors(ascend_path: Path, step_id: str) -> bool:

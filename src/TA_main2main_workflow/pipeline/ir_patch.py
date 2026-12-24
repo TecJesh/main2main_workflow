@@ -34,6 +34,7 @@ from TA_main2main_workflow.pipeline.test import (
     test_and_fix_loop,
     _run_pretest_and_fix,
 )
+from TA_main2main_workflow.pipeline import resume
 from TA_main2main_workflow.utils import (
     WORKSPACE_DIR,
     STEPS_DIR,
@@ -170,42 +171,90 @@ def per_step_ir_patch(
         log.header(f"IR Patch Pipeline — {step_id} — SKIPPED (SKIP_IR_PATCH=true)")
         # The LLVM20Compat guard still runs — the hard gate in flow.py
         # checks llvm20compat_passed regardless of the IR patch skip.
-        return llvm20compat_and_fix(
-            ctx.copy_with(build_passed=True, test_passed=True), config, step
-        )
+        skip_ctx = ctx.copy_with(build_passed=True, test_passed=True)
+        if config.resume and resume.phase_rank(
+            resume.resume_phase(ctx, config)
+        ) >= resume.phase_rank("llvm20compat_passed"):
+            log.status(
+                True, "Resume: LLVM20Compat guard already passed — skipping"
+            )
+            return skip_ctx.copy_with(llvm20compat_passed=True)
+        return llvm20compat_and_fix(skip_ctx, config, step)
 
     step_dir = WORKSPACE_DIR / STEPS_DIR / step_id
     step_dir.mkdir(parents=True, exist_ok=True)
+
+    resume_active = config.resume
+    phase = resume.resume_phase(ctx, config) if resume_active else "start"
 
     target_llvm_hash = _get_current_llvm_hash(ascend_path)
     log.header(f"IR Patch Pipeline — {step_id}")
     log.key_value("target LLVM hash", target_llvm_hash[:12])
 
     # ── Phase 1: Apply existing patch + build LLVM ──────────────────
-    if not _do_apply_existing_patch(ctx, config, step, target_llvm_hash):
-        log.warning("Existing patch apply failed after retries — falling back")
-        return _per_step_ir_patch_fallback(ctx, config, step, target_llvm_hash)
+    if resume_active and resume.phase_rank(phase) >= resume.phase_rank(
+        "ir_llvm_ready"
+    ):
+        log.status(True, "Resume: LLVM already built for this step — skipping")
+    else:
+        if not _do_apply_existing_patch(ctx, config, step, target_llvm_hash):
+            log.warning("Existing patch apply failed after retries — falling back")
+            return _per_step_ir_patch_fallback(
+                ctx, config, step, target_llvm_hash
+            )
+        resume.mark_phase(ctx, config, "ir_llvm_ready")
+        if resume_active:
+            phase = "ir_llvm_ready"
 
     # ── Phase 2: Build Triton-Ascend with AI fix loop ──────────────
-    log.section(f"Build TA with AI Fix — {step_id}")
-    build_ctx = _do_ta_build_with_fix(ctx, config, step)
-    if not build_ctx.build_passed:
-        log.error(f"TA build failed for {step_id}")
-        return build_ctx
+    if resume_active and resume.phase_rank(phase) >= resume.phase_rank(
+        "build_passed"
+    ):
+        log.status(True, "Resume: TA build already passed — skipping")
+        build_ctx = ctx.copy_with(build_passed=True)
+    else:
+        log.section(f"Build TA with AI Fix — {step_id}")
+        build_ctx = _do_ta_build_with_fix(ctx, config, step)
+        if not build_ctx.build_passed:
+            log.error(f"TA build failed for {step_id}")
+            return build_ctx
+        resume.mark_phase(build_ctx, config, "build_passed")
+        if resume_active:
+            phase = "build_passed"
 
     # ── Phase 2.5: LLVM20Compat FileCheck guard ────────────────────
     # Validate the LLVM patch prints LLVM-20-compatible IR before
     # entering the pytest flow.  On failure the guard adjusts the LLVM
     # patch and rebuilds LLVM + TA (see llvm20compat_and_fix).
-    log.section(f"LLVM20Compat FileCheck Guard — {step_id}")
-    build_ctx = llvm20compat_and_fix(build_ctx, config, step)
-    if not build_ctx.llvm20compat_passed:
-        log.error(f"LLVM20Compat FileCheck guard failed for {step_id}")
-        return build_ctx
+    phase = resume.resume_phase(build_ctx, config) if resume_active else "start"
+    if resume_active and resume.phase_rank(phase) >= resume.phase_rank(
+        "llvm20compat_passed"
+    ):
+        log.status(
+            True, "Resume: LLVM20Compat FileCheck guard already passed — skipping"
+        )
+        build_ctx = build_ctx.copy_with(llvm20compat_passed=True)
+    else:
+        log.section(f"LLVM20Compat FileCheck Guard — {step_id}")
+        build_ctx = llvm20compat_and_fix(build_ctx, config, step)
+        if not build_ctx.llvm20compat_passed:
+            log.error(f"LLVM20Compat FileCheck guard failed for {step_id}")
+            return build_ctx
 
     # ── Phase 3: Test + IR supplement loop ─────────────────────────
-    log.section(f"Test + IR Supplement — {step_id}")
-    ctx = _do_test_and_fix_with_ir_retry(build_ctx, config, step, target_llvm_hash)
+    phase = resume.resume_phase(build_ctx, config) if resume_active else "start"
+    if resume_active and resume.phase_rank(phase) >= resume.phase_rank(
+        "test_passed"
+    ):
+        log.status(True, "Resume: tests already passed for this step — skipping")
+        ctx = build_ctx.copy_with(test_passed=True, pytest_passed=True)
+    else:
+        log.section(f"Test + IR Supplement — {step_id}")
+        ctx = _do_test_and_fix_with_ir_retry(
+            build_ctx, config, step, target_llvm_hash
+        )
+        if ctx.test_passed:
+            resume.mark_phase(ctx, config, "test_passed")
 
     return ctx
 
@@ -347,7 +396,9 @@ def _do_test_and_fix_with_ir_retry(
         ctx = run_tests(ctx, config)
         if ctx.test_passed:
             log.status(True, f"All tests passed (IR iter {ir_iter})")
-            return ctx.copy_with(test_passed=True, pytest_passed=True)
+            done = ctx.copy_with(test_passed=True, pytest_passed=True)
+            resume.mark_phase(done, config, "test_passed")
+            return done
 
         # ── OOM detection ──
         if detect_oom_in_tests(ctx):
@@ -385,6 +436,7 @@ def _do_test_and_fix_with_ir_retry(
                         reason=f"IR supplement iter {ir_iter + 1}",
                     )
                     _do_llvm_build(llvm_project, llvm_install, target_llvm_hash)
+                    resume.mark_phase(ctx, config, "ir_llvm_ready")
                 except Exception as e:
                     log.error(f"LLVM rebuild after supplement failed: {e}")
                     continue
@@ -392,10 +444,12 @@ def _do_test_and_fix_with_ir_retry(
             ctx = _do_ta_build_with_fix(ctx, config, step)
             if not ctx.build_passed:
                 return ctx
+            resume.mark_phase(ctx, config, "build_passed")
         else:
             log.info("Code issues detected — entering AI fix loop")
             ctx = _do_ai_fix_loop(ctx, config, step)
             if ctx.test_passed:
+                resume.mark_phase(ctx, config, "test_passed")
                 return ctx
 
     return ctx.copy_with(test_passed=False, pytest_passed=False)
@@ -506,7 +560,9 @@ def llvm20compat_and_fix(
     """
     if config.skip_llvm20compat:
         log.header("LLVM20Compat FileCheck Guard — SKIPPED (SKIP_LLVM20COMPAT=true)")
-        return ctx.copy_with(llvm20compat_passed=True, llvm20compat_failures=[])
+        done = ctx.copy_with(llvm20compat_passed=True, llvm20compat_failures=[])
+        resume.mark_phase(done, config, "llvm20compat_passed")
+        return done
 
     ascend_path = Path(ctx.triton_ascend_path)
     max_iter = config.llvm20compat_max_retries
@@ -515,6 +571,7 @@ def llvm20compat_and_fix(
             log.header(f"LLVM20Compat Fix Iteration {it}/{max_iter}")
         ctx = run_llvm20compat_guard(ctx, config)
         if ctx.llvm20compat_passed:
+            resume.mark_phase(ctx, config, "llvm20compat_passed")
             return ctx
         if not ctx.llvm20compat_failures:
             # Guard infrastructure error (missing tools etc.) — a patch
@@ -560,10 +617,12 @@ def llvm20compat_and_fix(
                 "aborting the guard fix loop"
             )
             break
+        resume.mark_phase(ctx, config, "ir_llvm_ready")
         ctx = _do_ta_build_with_fix(ctx, config, step)
         if not ctx.build_passed:
             log.error("TA rebuild after LLVM20Compat patch fix failed")
             break
+        resume.mark_phase(ctx, config, "build_passed")
 
     return ctx.copy_with(llvm20compat_passed=False)
 
@@ -849,6 +908,7 @@ def _per_step_ir_patch_fallback(
                 reason="fallback IR pipeline",
             )
             _do_llvm_build(llvm_project, llvm_install, target_llvm_hash)
+            resume.mark_phase(ctx, config, "ir_llvm_ready")
         except Exception as e:
             log.error(f"LLVM build failed: {e}")
             return ctx.copy_with(build_passed=False)
@@ -857,9 +917,12 @@ def _per_step_ir_patch_fallback(
     ctx = _do_ta_build_with_fix(ctx, config, step)
     if not ctx.build_passed:
         return ctx
+    resume.mark_phase(ctx, config, "build_passed")
 
     # 6. Test
     ctx = run_tests(ctx, config)
+    if ctx.test_passed:
+        resume.mark_phase(ctx, config, "test_passed")
     return ctx
 
 

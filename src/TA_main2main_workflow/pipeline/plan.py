@@ -37,9 +37,34 @@ def run_plan(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
     """
     steps_file = WORKSPACE_DIR / STEPS_FILE
     if config.resume and steps_file.exists():
-        log.info("Resume: steps.json exists, skipping plan")
-        plan = json.loads(steps_file.read_text(encoding="utf-8"))
-        return ctx.copy_with(steps=plan["steps"], total_steps=len(plan["steps"]))
+        try:
+            plan = json.loads(steps_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            log.warning(f"Resume: could not parse steps.json ({exc}) — re-planning")
+            plan = None
+        if plan:
+            mismatch = []
+            if (
+                ctx.target_commit
+                and plan.get("target_commit")
+                and plan["target_commit"] != ctx.target_commit
+            ):
+                mismatch.append("target_commit")
+            if (
+                ctx.merge_base
+                and plan.get("base_commit")
+                and plan["base_commit"] != ctx.merge_base
+            ):
+                mismatch.append("base_commit")
+            if not mismatch:
+                log.info("Resume: steps.json exists, skipping plan")
+                return ctx.copy_with(
+                    steps=plan["steps"], total_steps=len(plan["steps"])
+                )
+            log.warning(
+                "Resume: steps.json does not match current run "
+                f"({', '.join(mismatch)}) — re-planning"
+            )
 
     return plan_steps(ctx, config)
 

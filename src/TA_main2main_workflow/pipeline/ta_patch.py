@@ -44,8 +44,13 @@ from TA_main2main_workflow.utils.logging import get_logger
 from TA_main2main_workflow.utils.git import run_git, run_git_no_check
 from TA_main2main_workflow.utils.submodule import SUBMODULE_DIR
 from TA_main2main_workflow.utils import STEPS_DIR, WORKSPACE_DIR
+from TA_main2main_workflow.utils.version_info import (
+    read_llvm_major_version,
+    read_triton_version,
+)
 
 log = get_logger(__name__)
+_REF = str(Path(__file__).parent.parent / "reference")
 
 # Patch files to maintain, relative to the TA repo root.
 # llvm_patch_*.patch files are LLVM-project patches handled only by the
@@ -87,23 +92,102 @@ def resolve_source_patches(ascend_path: Path, config: TAConfig) -> list[Path]:
 
     if config.source_patches:
         patches: list[Path] = []
+        seen: set[Path] = set()
         for name in config.source_patches:
             p = patch_dir / name
             if not p.is_file():
-                log.warning(f"Source patch not found, skipping: {name}")
-                continue
+                # The AI may rename versioned patches (e.g.
+                # npuir_adapter_to_llvm_23 -> _24, triton-ascend-3.8.0 ->
+                # 3.9.0 / triton-ascend-main).  Resolve a unique flexible
+                # match instead of hard-failing on the configured name.
+                fallback = _resolve_renamed_patch(patch_dir, name, ascend_path)
+                if fallback is None:
+                    log.warning(f"Source patch not found, skipping: {name}")
+                    continue
+                log.info(
+                    f"Source patch '{name}' not found; using "
+                    f"'{fallback.name}' instead"
+                )
+                p = fallback
             if p.name.startswith(_LLVM_PATCH_PREFIX):
                 # LLVM patches are managed exclusively by the IR patch
                 # flow (build.py / ir_patch.py) — never here.
                 log.warning(f"Skipping LLVM patch in TA_SOURCE_PATCHES: {name}")
                 continue
-            patches.append(p)
+            if p not in seen:
+                patches.append(p)
+                seen.add(p)
         return patches
 
     log.warning("TA_SOURCE_PATCHES empty — falling back to glob discovery")
     found = sorted(patch_dir.glob(_TA_PATCH_GLOB))
     found += sorted(patch_dir.glob(f"{_NPUIR_PATCH_PREFIX}_*.patch"))
     return list(dict.fromkeys(found))
+
+
+def _version_sort_key(path: Path) -> tuple:
+    """Sort patch filenames by numeric version segments (3.9.0 < 3.10.0)."""
+    nums = tuple(int(x) for x in re.findall(r"\d+", path.name))
+    return (nums, path.name)
+
+
+def _resolve_renamed_patch(
+    patch_dir: Path, name: str, ascend_path: Path
+) -> Path | None:
+    """Resolve a renamed/version-adapted patch for a missing configured name."""
+    if name.startswith(_LLVM_PATCH_PREFIX):
+        return None
+    if name.startswith(_NPUIR_PATCH_PREFIX):
+        cands = sorted(
+            patch_dir.glob("npuir_adapter_to_llvm_*.patch"),
+            key=_version_sort_key,
+        )
+        if not cands:
+            cands = sorted(
+                patch_dir.glob(f"{_NPUIR_PATCH_PREFIX}_*.patch"),
+                key=_version_sort_key,
+            )
+        if not cands:
+            return None
+        try:
+            major = read_llvm_major_version(ascend_path, allow_fetch=False)
+        except Exception:
+            major = ""
+        if major:
+            target = patch_dir / f"npuir_adapter_to_llvm_{major}.patch"
+            if target.is_file():
+                return target
+        return cands[-1]
+    if name.startswith("triton-ascend"):
+        is_dev = name.startswith("triton-ascend-dev-")
+        cands = [
+            p
+            for p in sorted(
+                patch_dir.glob("triton-ascend-*.patch"),
+                key=_version_sort_key,
+            )
+            if p.name.startswith("triton-ascend-dev-") == is_dev
+        ]
+        if not cands:
+            return None
+        try:
+            tver = read_triton_version(ascend_path)
+        except Exception:
+            tver = ""
+        prefixes = []
+        if tver:
+            prefixes.append(
+                f"triton-ascend-{'dev-' if is_dev else ''}{tver}.patch"
+            )
+        prefixes.append(
+            f"triton-ascend-{'dev-' if is_dev else ''}main.patch"
+        )
+        for cand_name in prefixes:
+            p = patch_dir / cand_name
+            if p.is_file():
+                return p
+        return cands[-1]
+    return None
 
 
 def adjust_patches(
@@ -186,7 +270,10 @@ def adjust_patches(
 
 
 def commit_patch_adjustments(
-    ascend_path: Path, step_id: str, target_commit: str
+    ascend_path: Path,
+    step_id: str,
+    target_commit: str,
+    merge_mode: str = "upstream",
 ) -> bool:
     """Commit the patch-file adjustments made by ``adjust_patches``.
 
@@ -196,28 +283,31 @@ def commit_patch_adjustments(
     True when a commit was created.
     """
     patch_dir = ascend_path / _TA_PATCH_DIR
-    changed = _diff_names(ascend_path)
+    existing, removed = _managed_source_patch_status(ascend_path)
     candidates = [
         f
-        for f in changed
-        if (ascend_path / f).is_file()
+        for f in existing + removed
+        if f.startswith(_TA_PATCH_DIR + "/")
         and (ascend_path / f).resolve().is_relative_to(patch_dir.resolve())
-        and not Path(f).name.startswith(_LLVM_PATCH_PREFIX)
     ]
     if not candidates:
         log.info("No patch-file adjustments to commit")
         return False
 
-    run_git(ascend_path, "add", "--", *candidates)
+    if existing:
+        run_git(ascend_path, "add", "--", *existing)
+    if removed:
+        run_git_no_check(ascend_path, "add", "-u", "--", *removed)
     staged = run_git(ascend_path, "diff", "--cached", "--name-only").strip()
     if not staged:
         return False
 
     target_short = target_commit[:12] if target_commit else "HEAD"
+    target_label = "TA main target" if merge_mode == "ta_main" else "Upstream target"
     msg = (
         f"[Sync](fix) Rebase ascend patches onto merged tree ({step_id})\n\n"
         f"Adjusted hunk positions so the patches apply after the merge.\n"
-        f"Upstream target: {target_short}\n"
+        f"{target_label}: {target_short}\n"
     )
     try:
         run_git(ascend_path, "commit", "-s", "-m", msg)
@@ -505,8 +595,35 @@ def regen_ai_fixes(ctx: WorkflowContext, config: TAConfig) -> WorkflowContext:
         ctx = regenerate_source_patch(ascend_path, patch_files, ctx, parent_hits)
 
     # ── npuir patch regeneration (submodule files) ─────────────────────
-    return regenerate_npuir_patch(
+    ctx = regenerate_npuir_patch(
         ascend_path, patch_files, ctx, ctx.last_fix_modified_files
+    )
+    return refresh_patch_touched(ctx, config)
+
+
+def refresh_patch_touched(
+    ctx: WorkflowContext, config: TAConfig
+) -> WorkflowContext:
+    """Re-parse managed patches and merge their touched files into ctx.
+
+    Needed after AI edits/renames/adds sections in a TA source patch so
+    the new patch targets are restored at build end and excluded from
+    commits (the patch file carries the change).
+    """
+    ascend_path = Path(ctx.triton_ascend_path)
+    try:
+        patch_files = resolve_source_patches(ascend_path, config)
+        touched = parse_patches(patch_files)
+    except Exception as exc:
+        log.warning(f"Could not refresh patch-touched files: {exc}")
+        return ctx
+    parent = list(dict.fromkeys(ctx.ta_patch_touched_files + touched.parent))
+    submodule = list(
+        dict.fromkeys(ctx.ta_patch_submodule_files + touched.submodule)
+    )
+    return ctx.copy_with(
+        ta_patch_touched_files=parent,
+        ta_patch_submodule_files=submodule,
     )
 
 
@@ -576,25 +693,67 @@ def _restore_from_head(repo: Path, paths: list[str], label: str) -> None:
     run_git_no_check(repo, "reset", "-q", "--", *paths)
 
 
+def _managed_source_patch_status(repo: Path) -> tuple[list[str], list[str]]:
+    """Return (existing_changed, removed) managed source patch paths.
+
+    Includes untracked new patch files and deletions so version-adapted
+    patch renames can be staged/committed.
+    """
+    raw = run_git_no_check(
+        repo, "status", "--porcelain", "--", _TA_PATCH_DIR
+    ).stdout
+    existing: list[str] = []
+    removed: list[str] = []
+
+    def _add(path: str, status: str) -> None:
+        path = path.strip().strip('"')
+        if not path.startswith(_TA_PATCH_DIR + "/"):
+            return
+        name = Path(path).name
+        if not name.endswith(".patch") or name.startswith(_LLVM_PATCH_PREFIX):
+            return
+        if "D" in status or not (repo / path).exists():
+            if path not in removed:
+                removed.append(path)
+        elif path not in existing:
+            existing.append(path)
+
+    for line in raw.splitlines():
+        if len(line) < 4:
+            continue
+        status = line[:2]
+        rest = line[3:].strip().strip('"')
+        if " -> " in rest:
+            old_path, new_path = rest.split(" -> ", 1)
+            _add(old_path, "D")
+            _add(new_path, "A")
+        else:
+            _add(rest, status)
+    return sorted(existing), sorted(removed)
+
+
+def stage_managed_source_patches(repo: Path) -> list[str]:
+    """Stage changed managed source patch files (incl. new/deleted renames)."""
+    existing, removed = _managed_source_patch_status(repo)
+    if existing:
+        run_git(repo, "add", "--", *existing)
+    if removed:
+        run_git_no_check(repo, "add", "-u", "--", *removed)
+    return sorted(set(existing + removed))
+
+
 def dirty_source_patch_paths(ascend_path: Path) -> list[str]:
     """Repo-root-relative managed source patch files with uncommitted edits.
 
     All ``third_party/ascend/patch/*.patch`` files except the LLVM
     patches (those are managed exclusively by the IR patch flow and are
-    never regenerated here).  Used by ``commit_fixes`` to make sure the
-    accumulated AI fixes (which live only in the regenerated npuir /
-    triton-ascend patches) land in the fix commit even when the AI's
-    commit whitelist missed them.
+    never regenerated here), including newly added or deleted files from
+    patch renames.  Used by ``commit_fixes`` to make sure the accumulated
+    AI fixes / patch version adaptations land in the fix commit even when
+    the AI's commit whitelist missed them.
     """
-    changed = _diff_names(ascend_path)
-    return sorted(
-        f
-        for f in changed
-        if f.startswith(_TA_PATCH_DIR + "/")
-        and Path(f).name.endswith(".patch")
-        and not Path(f).name.startswith(_LLVM_PATCH_PREFIX)
-        and (ascend_path / f).is_file()
-    )
+    existing, removed = _managed_source_patch_status(ascend_path)
+    return sorted(set(existing + removed))
 
 
 def revert_patch_files(ascend_path: Path, patch_files: list[Path]) -> None:
@@ -804,16 +963,18 @@ def _adjust_patch_with_ai(
                     "conflict_dir": "",
                     "ascend_path": str(ascend_path),
                     "triton_path": ctx.triton_ascend_path,
-                    "reference_dir": "",
+                    "reference_dir": _REF,
                     "mode": "patch_fix",
                     "patch_file": str(patch_file),
                     "apply_error": (check.stderr or check.stdout or "")[-4000:],
                     "merge_mode": ctx.merge_mode,
+                    "base_rev": ctx.step_start_ascend_head,
                     "error_logs": json.dumps([str(patch_file)], ensure_ascii=False),
                     "target_commit": ctx.target_commit,
                     "step_index": f"{ctx.current_step + 1}/{ctx.total_steps}",
                     "ascend_npu_ir_fix": "false",
                     "ascend_npu_ir_compat_ref": "",
+                    "llvm_project_path": str(config.llvm_project),
                 }
             )
             log.ai_result(

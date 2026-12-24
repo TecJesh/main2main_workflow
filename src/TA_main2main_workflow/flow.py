@@ -60,6 +60,7 @@ from TA_main2main_workflow.pipeline.ir_patch import (
     per_step_ir_patch,
     llvm20compat_and_fix,
 )
+from TA_main2main_workflow.pipeline import resume
 
 log = get_logger(__name__)
 
@@ -102,23 +103,56 @@ class TA_Main2MainFlow:
             ctx = run_plan(ctx, self.config)
         log.status(True, f"Planned {ctx.total_steps} step(s)")
 
+        # Checkpoint init: fresh runs reset the checkpoint; resumed runs
+        # validate it against git/artifacts and skip completed work.
+        resume_active = self.config.resume
+        if resume_active:
+            ctx = resume.initialize_resume(ctx, self.config)
+        else:
+            resume.start_fresh_run(ctx, self.config)
+
         # ── Phase 2.5: Build baseline LLVM (pre-merge) ──────────────
         log.header("Build Baseline LLVM")
-        with timed("baseline-llvm"):
-            ctx = build_baseline_llvm(ctx, self.config)
-        if not ctx.build_passed:
-            log.error("Baseline LLVM build failed — cannot proceed")
-            return UpgradeFailed
+        if resume_active and resume.baseline_llvm_ready(ctx, self.config):
+            log.status(True, "Resume: baseline LLVM already built — skipping")
+            ctx = ctx.copy_with(build_passed=True)
+        else:
+            with timed("baseline-llvm"):
+                ctx = build_baseline_llvm(ctx, self.config)
+            if not ctx.build_passed:
+                log.error("Baseline LLVM build failed — cannot proceed")
+                return UpgradeFailed
+            resume.mark_baseline_llvm(ctx, self.config)
         log.status(True, "Baseline LLVM ready")
 
         # ── Phase 3: Per-step loop ──────────────────────────────────
         log.header("Single-Step Mode — Per-Step Full Pipeline")
         log.key_value("Total steps", str(ctx.total_steps))
 
+        # On a resumed run only the step the checkpoint stopped at may
+        # reuse the saved pre-merge HEAD; later steps record a fresh one.
+        resumed_step_index = ctx.current_step if resume_active else -1
+
         while ctx.current_step < ctx.total_steps:
             step = ctx.steps[ctx.current_step]
             step_id = step["id"]
             ctx = ctx.copy_with(retry_count=0)
+            phase = "start"
+            merge_in_progress = False
+            if resume_active:
+                phase = resume.resume_phase(ctx, self.config)
+                merge_in_progress = phase == "start" and resume.merge_in_progress(
+                    ctx.ascend_path, step
+                )
+                if phase != "start":
+                    log.status(True, f"Resume: {step_id} resumes at phase '{phase}'")
+                    ctx = resume.restore_phase_context(ctx, self.config, phase)
+                elif merge_in_progress:
+                    log.status(
+                        True,
+                        "Resume: merge already in progress — continuing conflict resolution",
+                    )
+                    ctx = resume.restore_in_progress_merge_context(ctx, self.config)
 
             log.header(f"Step {ctx.current_step + 1}/{ctx.total_steps}: {step_id}")
             log.key_value("commits in step", str(step["commit_count"]))
@@ -126,36 +160,91 @@ class TA_Main2MainFlow:
             reason = step.get("reason", "line_budget")
             log.key_value("step reason", reason)
 
-            # Record ascend HEAD before this step
+            # Record ascend HEAD before this step (restored on resume for
+            # the resumed step only)
             ascend_path = Path(ctx.triton_ascend_path)
-            step_start_head = run_git(ascend_path, "rev-parse", "HEAD").strip()
-            ctx = ctx.copy_with(step_start_ascend_head=step_start_head)
+            resumed_step = (
+                resume_active
+                and ctx.current_step == resumed_step_index
+                and phase != "start"
+                and bool(ctx.step_start_ascend_head)
+            )
+            if not resumed_step:
+                if resume_active:
+                    if resume.is_ancestor(
+                        ascend_path, step["end_commit"], "HEAD"
+                    ):
+                        start_head = (
+                            resume.derive_step_start_head(ascend_path, step)
+                            or resume.head_sha(ascend_path)
+                        )
+                    else:
+                        start_head = resume.head_sha(ascend_path)
+                else:
+                    start_head = run_git(
+                        ascend_path, "rev-parse", "HEAD"
+                    ).strip()
+                ctx = ctx.copy_with(step_start_ascend_head=start_head)
+                resume.mark_step_start(ctx, self.config, start_head)
 
-            # ── Step A: Merge ───────────────────────────────────
-            with timed("merge"):
-                ctx = merge_upstream_commit(ctx, self.config)
-            if ctx.merge_has_conflicts:
-                log.status(False, f"Merge has {len(ctx.conflict_files)} conflict(s)")
-            else:
-                log.status(True, "Merge clean")
+            # ── Step A/B: Merge (and resolve conflicts if needed) ──
+            if not resume_active or phase == "start":
+                if resume_active and merge_in_progress:
+                    with timed("resolve"):
+                        ctx = resolve_conflicts(ctx, self.config)
+                    if ctx.merge_has_conflicts:
+                        log.error(f"Conflicts unresolved for {step_id}")
+                        ctx = ctx.copy_with(final_status=UpgradeFailed)
+                        return UpgradeFailed
+                    log.status(True, "Conflicts resolved")
+                    resume.mark_phase(ctx, self.config, "merged")
+                    phase = "merged"
+                elif resume_active and resume.is_ancestor(
+                    ascend_path, step["end_commit"], "HEAD"
+                ):
+                    log.info(
+                        f"Resume: merge for {step_id} already complete — skipping merge"
+                    )
+                    ctx = resume.restore_phase_context(ctx, self.config, "merged")
+                    resume.mark_phase(ctx, self.config, "merged")
+                    phase = "merged"
+                else:
+                    with timed("merge"):
+                        ctx = merge_upstream_commit(ctx, self.config)
+                    if ctx.merge_has_conflicts:
+                        log.status(
+                            False, f"Merge has {len(ctx.conflict_files)} conflict(s)"
+                        )
+                    else:
+                        log.status(True, "Merge clean")
 
-            # ── Step B: Resolve conflicts ───────────────────────
-            if ctx.merge_has_conflicts:
-                with timed("resolve"):
-                    ctx = resolve_conflicts(ctx, self.config)
-                if ctx.merge_has_conflicts:
-                    log.error(f"Conflicts unresolved for {step_id}")
-                    ctx = ctx.copy_with(final_status=UpgradeFailed)
-                    return UpgradeFailed
-                log.status(True, "Conflicts resolved")
+                    if ctx.merge_has_conflicts:
+                        with timed("resolve"):
+                            ctx = resolve_conflicts(ctx, self.config)
+                        if ctx.merge_has_conflicts:
+                            log.error(f"Conflicts unresolved for {step_id}")
+                            ctx = ctx.copy_with(final_status=UpgradeFailed)
+                            return UpgradeFailed
+                        log.status(True, "Conflicts resolved")
+                    resume.mark_phase(ctx, self.config, "merged")
+                    phase = "merged"
 
             # ── Step B2: Sync Ascend setup layer with setup.py ───
             # Current branches keep Ascend setup logic in
             # third_party/ascend/build/ (setup.py only has two hook calls);
             # older branches keep it in setup_ascend.py.  When the merge
             # changes setup.py, the AI checks/adapts that layer.
-            with timed("setup-sync"):
-                ctx = sync_setup_ascend(ctx, self.config)
+            if not resume_active or resume.phase_rank(
+                phase
+            ) < resume.phase_rank("setup_synced"):
+                with timed("setup-sync"):
+                    ctx = sync_setup_ascend(ctx, self.config)
+                resume.mark_phase(ctx, self.config, "setup_synced")
+                phase = "setup_synced"
+            else:
+                log.info(
+                    "Resume: setup_ascend.py sync already completed — skipping"
+                )
 
             # ── Step C: Source patches (all merge modes) ─────────
             # The build applies third_party/ascend/patch/*.patch itself,
@@ -164,23 +253,51 @@ class TA_Main2MainFlow:
             # files they touch (for commit exclusion + regeneration).
             # If a patch cannot be adjusted, the step FAILS — the build
             # would fail applying it.
-            patch_files = resolve_source_patches(ascend_path, self.config)
-            if patch_files:
-                with timed("ta-patch"):
-                    ctx = adjust_patches(ctx, self.config, patch_files)
-                if not ctx.ta_patch_ok:
-                    log.error(
-                        f"Source patch failed to apply for {step_id} "
-                        "— cannot proceed to build/test"
+            if not resume_active or resume.phase_rank(
+                phase
+            ) < resume.phase_rank("patches_adjusted"):
+                patch_files = resolve_source_patches(ascend_path, self.config)
+                if patch_files:
+                    with timed("ta-patch"):
+                        ctx = adjust_patches(ctx, self.config, patch_files)
+                    if not ctx.ta_patch_ok:
+                        log.error(
+                            f"Source patch failed to apply for {step_id} "
+                            "— cannot proceed to build/test"
+                        )
+                        ctx = ctx.copy_with(final_status=UpgradeFailed)
+                        return UpgradeFailed
+                    commit_patch_adjustments(
+                        ascend_path,
+                        step_id,
+                        ctx.target_commit,
+                        merge_mode=ctx.merge_mode,
                     )
-                    ctx = ctx.copy_with(final_status=UpgradeFailed)
-                    return UpgradeFailed
-                commit_patch_adjustments(ascend_path, step_id, ctx.target_commit)
+                resume.mark_phase(ctx, self.config, "patches_adjusted")
+                phase = "patches_adjusted"
+            else:
+                log.info(
+                    "Resume: source patch adjustment already completed — skipping"
+                )
 
             # ── Step D: Build/Test — IR patch or standard ───────
-            llvm_hash_changed = reason == "llvm_version"
-            if not llvm_hash_changed:
-                llvm_hash_changed = llvm_hash_changed_after_merge(ctx)
+            recorded_pipeline = resume.get_pipeline(ctx, self.config)
+            if (
+                resume_active
+                and recorded_pipeline
+                and resume.phase_rank(phase)
+                >= resume.phase_rank("ir_llvm_ready")
+            ):
+                llvm_hash_changed = recorded_pipeline == "ir"
+            else:
+                llvm_hash_changed = reason == "llvm_version"
+                if not llvm_hash_changed:
+                    llvm_hash_changed = llvm_hash_changed_after_merge(ctx)
+                resume.set_pipeline(
+                    ctx,
+                    self.config,
+                    "ir" if llvm_hash_changed else "standard",
+                )
             if llvm_hash_changed:
                 if reason != "llvm_version":
                     log.info(
@@ -196,31 +313,62 @@ class TA_Main2MainFlow:
                     return UpgradeFailed
             else:
                 # Standard build + fix
-                log.section(f"Build & Fix — {step_id}")
-                with timed("build"):
-                    ctx = build_and_fix_loop(ctx, self.config)
-                if not ctx.build_passed:
-                    log.error(f"Build failed for {step_id}")
-                    ctx = ctx.copy_with(final_status=UpgradeFailed)
-                    return UpgradeFailed
+                if not resume_active or resume.phase_rank(
+                    phase
+                ) < resume.phase_rank("build_passed"):
+                    log.section(f"Build & Fix — {step_id}")
+                    with timed("build"):
+                        ctx = build_and_fix_loop(ctx, self.config)
+                    if not ctx.build_passed:
+                        log.error(f"Build failed for {step_id}")
+                        ctx = ctx.copy_with(final_status=UpgradeFailed)
+                        return UpgradeFailed
+                    resume.mark_phase(ctx, self.config, "build_passed")
+                    phase = "build_passed"
+                else:
+                    log.info(
+                        "Resume: build already passed (tree unchanged) — skipping"
+                    )
+                    ctx = ctx.copy_with(build_passed=True)
 
                 # LLVM20Compat FileCheck guard (before pytest)
-                log.section(f"LLVM20Compat FileCheck Guard — {step_id}")
-                with timed("llvm20compat"):
-                    ctx = llvm20compat_and_fix(ctx, self.config, step)
-                if not ctx.llvm20compat_passed:
-                    log.error(f"LLVM20Compat FileCheck guard failed for {step_id}")
-                    ctx = ctx.copy_with(final_status=UpgradeFailed)
-                    return UpgradeFailed
+                if not resume_active or resume.phase_rank(
+                    phase
+                ) < resume.phase_rank("llvm20compat_passed"):
+                    log.section(f"LLVM20Compat FileCheck Guard — {step_id}")
+                    with timed("llvm20compat"):
+                        ctx = llvm20compat_and_fix(ctx, self.config, step)
+                    if not ctx.llvm20compat_passed:
+                        log.error(
+                            f"LLVM20Compat FileCheck guard failed for {step_id}"
+                        )
+                        ctx = ctx.copy_with(final_status=UpgradeFailed)
+                        return UpgradeFailed
+                    phase = "llvm20compat_passed"
+                else:
+                    log.info(
+                        "Resume: LLVM20Compat guard already passed — skipping"
+                    )
+                    ctx = ctx.copy_with(llvm20compat_passed=True)
 
                 # Standard test + fix
-                log.section(f"Test & Fix — {step_id}")
-                with timed("test"):
-                    ctx = test_and_fix_loop(ctx, self.config)
-                if not ctx.test_passed:
-                    log.error(f"Tests failed for {step_id}")
-                    ctx = ctx.copy_with(final_status=UpgradeFailed)
-                    return UpgradeFailed
+                if not resume_active or resume.phase_rank(
+                    phase
+                ) < resume.phase_rank("test_passed"):
+                    log.section(f"Test & Fix — {step_id}")
+                    with timed("test"):
+                        ctx = test_and_fix_loop(ctx, self.config)
+                    if not ctx.test_passed:
+                        log.error(f"Tests failed for {step_id}")
+                        ctx = ctx.copy_with(final_status=UpgradeFailed)
+                        return UpgradeFailed
+                    resume.mark_phase(ctx, self.config, "test_passed")
+                    phase = "test_passed"
+                else:
+                    log.info(
+                        "Resume: tests already passed (tree unchanged) — skipping"
+                    )
+                    ctx = ctx.copy_with(test_passed=True, pytest_passed=True)
 
             # ── Step D.5: LLVM20Compat guard hard gate (IR path) ──
             # The IR patch pipeline runs the guard internally
@@ -256,20 +404,20 @@ class TA_Main2MainFlow:
             ctx.step_pr_descriptions.append(desc)
 
             # Record per-step detail for sync report
-            ctx.step_details.append(
-                {
-                    "step_id": step_id,
-                    "step_index": ctx.current_step + 1,
-                    "commits": step["commit_count"],
-                    "end_commit": step["end_commit"][:12],
-                    "source_lines": step.get("source_changed_lines", 0),
-                    "conflict_files": len(ctx.conflict_files),
-                    "build_fixes": ctx.build_fix_count,
-                    "test_fixes": ctx.test_fix_count,
-                    "retries": ctx.retry_count,
-                    "reason": reason,
-                }
-            )
+            detail = {
+                "step_id": step_id,
+                "step_index": ctx.current_step + 1,
+                "commits": step["commit_count"],
+                "end_commit": step["end_commit"][:12],
+                "source_lines": step.get("source_changed_lines", 0),
+                "conflict_files": len(ctx.conflict_files),
+                "build_fixes": ctx.build_fix_count,
+                "test_fixes": ctx.test_fix_count,
+                "retries": ctx.retry_count,
+                "reason": reason,
+            }
+            ctx.step_details.append(detail)
+            resume.complete_step(ctx, self.config, step, detail, desc)
 
             # Advance to next step
             ctx = ctx.copy_with(current_step=ctx.current_step + 1)
@@ -279,13 +427,24 @@ class TA_Main2MainFlow:
             )
 
         # ── Phase 4: Finalize ───────────────────────────────────────
-        log.header("Phase 4: Finalize")
-        with timed("finalize"):
-            ctx = finalize(ctx, self.config)
+        if resume_active and resume.finalize_done(ctx, self.config):
+            log.info("Resume: finalize already completed — skipping")
+        else:
+            log.header("Phase 4: Finalize")
+            with timed("finalize"):
+                ctx = finalize(ctx, self.config)
+            resume.mark_finalized(ctx, self.config)
 
         # ── Phase 5: Push PR ────────────────────────────────────────
         if self.config.push_to_github:
-            self._push_pr(ctx)
+            already_pr = resume.get_pr_url(ctx, self.config)
+            if already_pr:
+                log.status(
+                    True,
+                    f"Resume: PR already created: {already_pr} — skipping push",
+                )
+            else:
+                self._push_pr(ctx)
 
         ctx.summary_rows.append(
             (
@@ -311,7 +470,9 @@ class TA_Main2MainFlow:
                 summary_path=WORKSPACE_DIR / "final_summary.md",
                 target_commit=ctx.target_commit,
                 work_branch=ctx.work_branch,
+                merge_mode=ctx.merge_mode,
             )
             log.status(True, f"PR created: {pr_url}")
+            resume.mark_pr_url(ctx, self.config, pr_url)
         except Exception as e:
             log.error(f"Failed to create PR: {e}")

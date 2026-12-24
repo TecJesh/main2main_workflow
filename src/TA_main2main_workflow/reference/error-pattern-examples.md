@@ -22,7 +22,16 @@ from triton.new.path import SomeClass
 ```
 
 Check for all references to the old import path in triton-ascend code
-(`python/triton_ascend/`, `lib/Target/Ascend/`, `third_party/ascend/`).
+(`third_party/ascend/`, plus allowed direct-edit paths
+`python/triton/extension/`, `python/triton/runtime/code_cache.py`, and
+`python/triton/runtime/libentry.py`).
+Other upstream paths are read-only upstream baseline (including community files
+such as `python/triton/runtime/autotuner.py` and `setup.py`); put adaptations
+into the owning TA source patch (`triton-ascend-dev-<ver>.patch` for dev-only
+behavior), never edit the source directly. `setup.py` is a read-only community
+build entry (upstream content + two existing hook calls only); all Ascend
+setup/build behavior changes go through `third_party/ascend/build/setup_patch.py`
+monkey patch (prepare/activate/patch_module, CMakeBuild/global overrides).
 
 ---
 
@@ -63,7 +72,7 @@ the Ascend backend implements.
 
 **Fix:** Implement the new method in the Ascend backend class:
 ```cpp
-// In lib/Target/Ascend/ or python/triton_ascend/
+// In third_party/ascend/
 ReturnType newMethod(ParamType param) override {
     // Ascend-appropriate implementation
 }
@@ -87,7 +96,7 @@ moved source files, or changed compiler requirements.
 
 ## C++ Interface Change
 
-**Error:** Compilation error in `lib/Target/Ascend/` or `lib/Conversion/` —
+**Error:** Compilation error in `third_party/ascend/` —
 undefined reference, virtual function override mismatch, type mismatch
 
 **Cause:** Upstream changed a C++ interface that the Ascend backend implements
@@ -111,7 +120,7 @@ or `error: unknown type name 'ToBufferOp'`
 **Fix — when compiler cannot find ToBufferOp (→ use ToMemrefOp):**
 ```bash
 # Find all references
-grep -rn "ToBufferOp" third_party/ascend/ lib/Target/Ascend/ \
+grep -rn "ToBufferOp" third_party/ascend/ \
   --include="*.cpp" --include="*.h"
 ```
 Replace all `bufferization::ToBufferOp` with `bufferization::ToMemrefOp`.
@@ -136,9 +145,150 @@ backend-specific pass registration error
 
 **Cause:** Upstream changed how backends are registered or discovered.
 
-**Fix:** Update the Ascend backend registration code (typically in
-`python/triton_ascend/__init__.py` or C++ backend registration in
-`lib/Target/Ascend/`) to match the new registration pattern.
+**Fix:** Update the Ascend backend registration code under
+`third_party/ascend/` to match the new registration pattern; if an upstream
+registration file must change, write it into the TA source patch instead of
+editing the upstream file directly.
+
+---
+
+## setup.py Change Needed → setup_patch.py Monkey Patch
+
+**Error / review finding:** A fix adds or edits Ascend logic in `setup.py`
+(e.g. `import pybind11` / `import nanobind`, `get_pybind11_cmake_args()`,
+CMake args, setup kwargs/packages) or setup sync edits `setup.py` beyond the
+two existing hook calls.
+
+**Cause:** `setup.py` is a read-only community build entry; Ascend behavior is
+implemented by the hook layer `third_party/ascend/build/setup_patch.py`
+(`prepare` / `activate` / `patch_module`, `CMakeBuild`/global overrides) plus
+the two pre-existing hook calls `_ascend_prepare()` / `_ascend_activate()`.
+PR #3954 review: setup.py pybind11/nanobind plumbing had to move out of the
+community file.
+
+**Fix:** Keep `setup.py` as upstream content + the two existing hooks only.
+Implement the needed Ascend setup/build behavior via `setup_patch.py` monkey
+patching (override `CMakeBuild` methods/CMake args, patch setup globals/kwargs,
+etc.). In fix/conflict NEVER edit `setup.py`; in setup_sync only minimally
+re-anchor the two hook lines if upstream moved them. See 07 §1 / adapt-guide.
+
+---
+
+## Triton-Distributed Build Failure (Pinned Third-Party Module)
+
+**Error:** Build/CMake/link errors under
+`third_party/ascend/Triton-distributed-ascend/...` or targets `TritonDistributed`
+/ `triton_dist` after enabling `TRITON_BUILD_TD=ON` (e.g. renamed Triton header
+`triton/Tools/Sys/GetEnv.hpp` -> `GetEnv.h`, missing MLIR headers, LLVM TableGen
+`useStrictPropertiesInAssemblyFormat`/`-dialect=` doc options, binding API
+changes).
+
+**Cause:** `Triton-distributed-ascend` is a third-party module cloned/fetched by
+`setup_patch.py::_ensure_distributed_submodule()` at a pinned commit
+(`commit_id`); upstream Triton/LLVM sync changes can break its pinned sources.
+
+**Fix:** Do NOT direct-edit `third_party/ascend/Triton-distributed-ascend/` (it
+is a nested pinned checkout, reset/re-cloned at build time; fix validator rejects
+direct TD source edits), and do NOT disable `TRITON_BUILD_TD` or edit community
+`setup.py`. Carry all TD source changes in
+`third_party/ascend/patch/triton-distributed-ascend.patch` (paths relative to the
+TD repo root) generated against the clean pinned baseline, validate with
+clean-baseline `git apply --check`, and ensure
+`third_party/ascend/build/setup_patch.py::_ensure_distributed_submodule()`
+restores touched TD files to pinned HEAD and applies the patch after checkout
+(mirror `_apply_npuir_patch`; skip if patch absent; fail loudly on apply error;
+do NOT use `_TD_SOURCE_REWRITES` inline rewrites). Keep existing tests'
+behavior unchanged; TD Ascend tests under
+`python/triton_dist/test/ascend` (if configured) can run via normal test env.
+See `09-triton-distributed-build-and-patch.md`.
+
+---
+
+## LLVM Version-Compat Macro Misuse (Non-AscendNPU-IR Code)
+
+**Error / review finding:** LLVM 24 syntax/API adaptation in `third_party/ascend/`
+costmodel, TritonAscend dialect, or Ascend passes is wrapped in
+`#ifdef __LLVM_MAJOR_VERSION_24_COMPATIBLE__` / `#if defined(__LLVM_MAJOR_VERSION_...)`
+or `if(LLVM_MAJOR_VERSION_24_COMPATIBLE) list(APPEND tblgen_feat_list -D__LLVM_MAJOR_VERSION_24_COMPATIBLE__)`
+in its CMakeLists/.td.
+
+**Cause:** `LLVM_MAJOR_VERSION_<N>_COMPATIBLE` / `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__`
+is only for AscendNPU-IR (bishengir) multi-version compatibility; the rest of
+`third_party/ascend/` builds against the merged LLVM version only.
+
+**Fix:** Directly adapt the non-AscendNPU-IR code/TableGen/CMake to the merged
+high LLVM syntax/API (e.g. set the LLVM 24 TableGen attribute directly or fix
+`assemblyFormat`). Remove compat macro guards/TableGen flags from costmodel,
+TritonAscend dialect, passes, and their CMakeLists. Keep compat macros only in
+`third_party/ascend/AscendNPU-IR/`, `npuir_adapter_to_llvm_<N>.patch`, root
+CMakeLists NPUIR option, and `setup_patch.py`. See 02 §7.1 / 07 §2.1.
+
+---
+
+## Frontend Op Removed / Switched to Soft Lowering (e.g. `tl.cat`)
+
+**Error:** Backend lowering/compilation or test failures after an upstream
+frontend op is removed or replaced by a soft/composed lowering — e.g.
+`tl.cat`: upstream `8e1e807dc5` (#11293) deleted `TT_CatOp` and the frontend
+now emits `tt.join -> tt.trans -> tt.reshape`; the old Ascend CatOp rewrite
+no longer matches (`unsupported scalar pointer producer 'tensor.extract'`,
+etc.).
+
+**Forbidden:** Do NOT invent/implement a new backend lowering, rewrite,
+pattern matcher, analysis or conversion pass in the sync loop (e.g.
+`matchCatPointerParts`, `parseJoin`/`parseTrans`, join-chain rewrites).
+Feature-level forward adaptation must be done manually/later under a proper
+requirement — PR #3954 review lesson.
+
+**Fix:** Choose ONE conservative fallback (prefer A when small/mechanical):
+- **A. Restore old definition/path to keep old functionality**: restore old
+  op definition (`.td`/C++) via `op_restore_files.txt` + TA source patch,
+  and/or restore old frontend emission/lowering path in the owning TA source
+  patch against clean HEAD baseline (never edit community files directly).
+- **B. Remove old implementation, mark unsupported**: remove/disable the
+  obsolete Ascend implementation/rewrite tied to the old op/lowering so the
+  tree builds; skip affected tests unconditionally on all Ascend platforms
+  with explicit reason naming the upstream commit/lowering change and
+  "unsupported pending manual forward adaptation"; record under
+  `Manual adaptation required` / `Known Issues / Skipped Tests`.
+Allowed: minimal mechanical compile/API fixes and dead-reference cleanup.
+See 06 §2.6.
+
+---
+
+## Frontend API Removed / dtype Contract Narrowed (All-Platform Skip)
+
+**Error:** `CompilationError` / `ValueError` / `AttributeError` / `TypeError`
+in `third_party/ascend/unittest/` tests that call a removed frontend API or use
+a dtype/parameter no longer accepted by upstream (e.g.
+`test_load_strided.py::test_block_ptr_boundary_load` after `tl.make_block_ptr`
+was removed; `test_histogram.py::test_histogram_uint[uint64-...]` after
+`tl.histogram` narrowed to a 32-bit integer input contract).
+
+**Cause:** Upstream **frontend behavior/contract change** — removed frontend
+API, narrowed dtype/type contract, or removed/changed parameter. This is
+hardware-independent: the old usage is invalid on every Ascend target
+(A2/A3/950/A5), not just A3.
+
+**Fix:** Follow upstream; never add compatibility code (aliases, wrappers,
+shims, relaxed checks, dtype fallbacks). Skip ONLY affected cases/parameters
+with `pytest.mark.skip` unconditionally on ALL Ascend targets:
+- do NOT gate with `skipif(...is_compile_on_910_95...)`, A3-only conditions,
+  or `xfail(not is_compile_on_910_95(...))` / non-strict xfail;
+- if an existing architecture-specific marker (`a3_known_boundary_load_issue`
+  etc.) masked the failure on other targets, remove/replace it with an
+  unconditional skip for affected cases/parameters;
+- keep unaffected cases (e.g. supported `int32`/`uint32` histogram cases)
+  running; reason must name the removed API/dtype/parameter or runtime root
+  cause (e.g. `CompiledKernel._init_lock` RLock unpicklable), upstream
+  commit/SHA, all Ascend platforms, and pending manual/forward adaptation;
+- do NOT bluntly rewrite the test or add unrelated workarounds: never route a
+  Triton UT through `torch._inductor` / `torch.compile` / inductor config
+  (e.g. `compile_threads=1`), never silently delete/trim failing dtype/param
+  entries (bf16/int64), never comment assertions/test bodies. Keep test
+  intent/body, skip explicitly with reason, and record a forward-adaptation
+  follow-up for the proper root-cause fix later.
+See `03-unit-test-failure-diagnosis-and-fixes.md` case 3.11.
 
 ---
 

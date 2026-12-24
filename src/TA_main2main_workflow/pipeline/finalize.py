@@ -87,6 +87,7 @@ def _generate_pr_description(
 
     # Build context for the AI: collect per-step data + fix records
     context = _build_report_context(ctx)
+    commits_label, source_label, target_label, why_label = _merge_labels(ctx)
 
     log.section("AI PR Description (report mode)")
     result = run_opencode_adapter(
@@ -102,6 +103,11 @@ def _generate_pr_description(
             "triton_path": ctx.triton_ascend_path,
             "reference_dir": _REF,
             "mode": "report",
+            "merge_mode": ctx.merge_mode,
+            "merge_commits_label": commits_label,
+            "merge_source": source_label,
+            "merge_target": target_label,
+            "merge_why": why_label,
             "error_logs": json.dumps(context, ensure_ascii=False, default=str),
             "target_commit": ctx.target_commit,
             "step_index": f"{ctx.total_steps}/{ctx.total_steps}",
@@ -113,6 +119,7 @@ def _generate_pr_description(
             "final_status": ctx.final_status or "Success",
             "ascend_npu_ir_fix": "false",
             "ascend_npu_ir_compat_ref": "",
+            "llvm_project_path": str(config.llvm_project),
         }
     )
 
@@ -163,6 +170,7 @@ def _build_report_context(ctx: WorkflowContext) -> dict:
         step_data.append(sd)
 
     return {
+        "merge_mode": ctx.merge_mode,
         "target_commit": ctx.target_commit[:12],
         "upstream_commits_count": ctx.upstream_commits_count,
         "total_steps": ctx.total_steps,
@@ -178,13 +186,34 @@ def _build_report_context(ctx: WorkflowContext) -> dict:
     }
 
 
+def _merge_labels(ctx: WorkflowContext) -> tuple[str, str, str, str]:
+    """Return (commits label, source, target, why) for the merge mode."""
+    if ctx.merge_mode == "ta_main":
+        return (
+            "TA main commits synced",
+            "triton-lang/triton-ascend (main branch)",
+            "this triton-ascend upgrade work branch",
+            "bringing the TA main branch's independent evolution forward "
+            "into this work branch",
+        )
+    return (
+        "Upstream Triton commits synced",
+        "triton-lang/triton (upstream)",
+        "this triton-ascend fork",
+        "keeping the Ascend backend aligned with upstream Triton API "
+        "changes, LLVM version updates, and new features",
+    )
+
+
 def _write_summary_fallback(ctx: WorkflowContext, summary_path: Path) -> None:
     """Write a basic PR description when AI is unavailable."""
+    commits_label = "TA main commits" if ctx.merge_mode == "ta_main" else "Upstream commits"
     parts = [
         "## Summary",
         f"- **Target**: `{ctx.target_commit[:12]}`",
         f"- **Steps**: {ctx.total_steps}",
-        f"- **Upstream commits**: {ctx.upstream_commits_count}",
+        f"- **{commits_label}**: {ctx.upstream_commits_count}",
+        f"- **Merge mode**: {ctx.merge_mode}",
         "- **Status**: Success",
         f"- **Date**: {time.strftime('%Y-%m-%d %H:%M:%S')}",
         f"- **Work branch**: `{ctx.work_branch}`",
@@ -242,12 +271,23 @@ def _write_sync_report(ctx: WorkflowContext) -> None:
     """Generate a human-readable sync report (fallback, no AI)."""
     report_path = WORKSPACE_DIR / "SYNC_REPORT.md"
     try:
+        is_ta_main = ctx.merge_mode == "ta_main"
+        report_title = (
+            "# Triton-Ascend TA main 同步报告\n"
+            if is_ta_main
+            else "# Triton-Ascend 上游同步报告\n"
+        )
+        commits_line = (
+            f"- TA main 提交数: {ctx.upstream_commits_count}"
+            if is_ta_main
+            else f"- 上游提交数: {ctx.upstream_commits_count}"
+        )
         parts = [
-            "# Triton-Ascend 上游同步报告\n",
+            report_title,
             "## 基本信息\n",
             f"- 目标提交: `{ctx.target_commit[:12]}`",
             f"- 步骤数: {ctx.total_steps}",
-            f"- 上游提交数: {ctx.upstream_commits_count}",
+            commits_line,
             f"- 工作分支: `{ctx.work_branch}`",
             "- 状态: 成功",
         ]

@@ -158,6 +158,28 @@ tt.dot_scaled %a, %a_scale, %b, %b_scale, %c
 // 新: adaptor.getA(), adaptor.getAScale(), adaptor.getB(), adaptor.getBScale()
 ```
 
+### 3.4 前端 op 删除 / 切换软实现（如 `tt.cat` -> `join -> trans -> reshape`）
+
+**变更类型:** 上游删除某个前端 op，或把它改为软实现/组合 lowering（如
+`tl.cat` 在 `8e1e807dc5` (#11293) 删除 `TT_CatOp` 后由 `tt.join -> tt.trans ->
+tt.reshape` 表达），导致 Ascend 旧的后端 lowering/优化 rewrite 不再匹配。
+
+**处置策略（review lesson，PR #3954）：禁止 AI 在同步循环里自行实现新 lowering/
+rewrite/pattern matcher 方案（如 `matchCatPointerParts`、`parseJoin/parseTrans`、
+join->trans->reshape 改写）——这属于后续人工正向适配。必须在以下两者中二选一：**
+
+- **A. 回退/恢复旧定义与旧路径兼容老功能**（小范围机械可行时优先）：通过
+  `op_restore_files.txt` + TA source patch 恢复旧 op 定义（`.td`/C++），必要时在
+  所属 TA source patch 中恢复旧前端 lowering/发射路径（不得直接改社区源文件）；
+- **B. 去掉原有实现，暂不支持，等后续人工正向支持**：移除/停用 Ascend 中依赖旧
+  op/lowering 的过期实现与 rewrite，受影响测试写明原因全平台无条件 skip，并在
+  `Manual adaptation required` / `Known Issues / Skipped Tests` 记录人工正向适配
+  方向。
+
+完整操作与示例见
+[06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md) §2.6。
+最小机械编译/API 修复仍可按正常规则做，但禁止写成新功能实现或兼容垫片。
+
 ---
 
 ## 4. AscendNPU-IR 子模块更新
@@ -198,7 +220,12 @@ git commit -m "feat: update AscendNPU-IR to <target-commit>"
 
 1. **编译器输出格式变化** — bishengir-compile 的输出格式改变，影响解析逻辑
 2. **新增 Pass 或移除 Pass** — 编译管线需要调整
-3. **Op 支持矩阵变化** — 部分 Op 组合不再支持
+3. **Op 支持矩阵变化** — 部分 Op 组合 / 数据类型不再支持：若上游移除了某
+   op 原本支持的 dtype（或像 `tl.histogram` 收紧为 32 位整数输入契约），按
+   [03-unit-test-failure-diagnosis-and-fixes.md](./03-unit-test-failure-diagnosis-and-fixes.md)
+   的“上游 Op 数据类型支持变更”/“前端行为变更”策略处理 —— **只 skip 受影响的
+   dtype 用例，并在所有 Ascend 平台（A2/A3/950）无条件生效、写明原因，不要写
+   兼容性代码去兼容已移除的 dtype；不能只在 A3/非 950 上 skipif/xfail**
 4. **性能变化** — 编译优化策略改变导致测试精度变化
 
 ---
@@ -305,7 +332,15 @@ def BatchMatmulOp : ... {
 
 **为什么需要:** BC 格式要求 Op 使用 `useCustomPropertiesEncoding` 来确保属性的序列化/反序列化与 BC 格式兼容。
 
-### 6.2 LLVM 兼容宏体系
+### 6.2 LLVM 兼容宏体系（仅 AscendNPU-IR 使用）
+
+> **作用域（review lesson）**：`LLVM_MAJOR_VERSION_<N>_COMPATIBLE` /
+> `__LLVM_MAJOR_VERSION_<N>_COMPATIBLE__` 只用于 AscendNPU-IR（bishengir）子模块的
+> 跨 LLVM 版本兼容（`npuir_adapter_to_llvm_<N>.patch` + 顶层 CMakeLists 的 NPUIR
+> option + `setup_patch.py` 传入）。`third_party/ascend/` 下除
+> `AscendNPU-IR/` 外的所有 Pass、TritonAscend 方言、costmodel/AscendModel 等目录
+> **直接适配合并后的高 LLVM 版本语法/API**，不得新增这些宏，也不得在它们自己的
+> CMakeLists/`.td` 中传递 `tblgen_feat_list -D__LLVM_MAJOR_VERSION_*_COMPATIBLE__`。
 
 ```cmake
 # 层级继承关系:
@@ -346,6 +381,15 @@ LLVM_MAJOR_VERSION_20_COMPATIBLE=ON  →  启用:
 > `.td` 中定义的 TritonOp、而 Ascend 后端仍依赖该 op**,处置策略不同(保留后端 +
 > op 恢复进 TA source patch + skip 测试 + PR 记录待人工适配),见
 > [06-deleted-frontend-op-strategy.md](./06-deleted-frontend-op-strategy.md)。
+>
+> 自动同步 workflow 中,若上游删除/重命名 op、修改参数或运行时行为变更后只是
+> **Ascend UT 用例仍按旧假设使用而报错**,按
+> [03-unit-test-failure-diagnosis-and-fixes.md](./03-unit-test-failure-diagnosis-and-fixes.md)
+> 案例 3.10/3.11 **先全平台无条件 skip 受影响的测试用例并写明原因、记录后续正向
+> 适配**（前端/运行时行为变更在 A2/A3/950/A5 上都应跳过，不能只在 A3 上
+> skip/xfail；不要生硬改用例、引入 `torch._inductor` 等无关 workaround 或静默删除
+> 参数）,不要为旧 op/参数写兼容 alias、重载或默认值垫片;后端编译调用处仍按本节
+> 适配到新 API。
 
 ### 7.1 已移除的 Ascend 私有参数
 

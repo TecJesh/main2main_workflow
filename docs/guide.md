@@ -79,7 +79,7 @@ Phase Push:          (可选) push + gh pr create
 | `TA_BASE_BRANCH` | 工作分支基准 | upstream_sync |
 | `TA_PR_BASE_BRANCH` | PR 目标分支 | upstream-sync |
 | `TA_LINE_BUDGET` | 每步骤最大变更行数 | 1000 |
-| `TA_RESUME` | 断点续传模式 | false |
+| `TA_RESUME` | 断点续跑：基于当前工作分支，通过检查点 + git/产物探测跳过已完成步骤与阶段，从断点继续执行（也可用 `--resume`） | false |
 
 ---
 
@@ -234,7 +234,9 @@ Round 1-N: [OOM? → 降并发重跑] → AI fix → validate_fix → rebuild �
 ### Phase 4 -- Finalize (收尾)
 
 1. 生成 `final_summary.md`（AI report mode 生成的 PR 描述，含
-   "Ascend Backend Adaptation" 小节，见下方"后端适配点总结"）
+   "Ascend Backend Adaptation" 小节，见下方"后端适配点总结"；若存在遗留事项，
+   在 PR 描述最开头输出英文 `## Open Items` 表，列 `# | Item | Follow-up`，
+   无遗留事项则省略，详见 `reference/07-sync-code-constraints.md` §7.1）
 2. 生成累积 patch (`final_target.patch`)
 3. 生成 PR body (`pr_body.md`)
 
