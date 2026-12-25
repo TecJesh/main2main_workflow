@@ -70,6 +70,9 @@ Phase Push:          (可选) push + gh pr create
 | `SKIP_IR_PATCH` | 跳过 IR 补丁阶段 | false |
 | `SKIP_LLVM20COMPAT` | 跳过 LLVM20Compat FileCheck 守卫 | false |
 | `TA_LLVM20COMPAT_MAX_RETRIES` | FileCheck 守卫失败时调 patch + 重建 LLVM/TA 的重试上限 | 3 |
+| `TA_USE_PREBUILT_LLVM` | 复用预构建 LLVM 包（按 pin + 补丁内容自动匹配包名），跳过源码编译；无匹配包时自动回退源码编译。 | false |
+| `TA_LLVM_PREBUILT_URL` | 预构建 LLVM 包桶基础 URL | 默认https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds |
+| `TRITON_LLVM_SYSTEM_SUFFIX` | 包名 target-os-arch 后缀，自动检测（与 setup_patch.py 同规则）；可整体覆盖 | 自动（如 ubuntu-arm64） |
 | `PUSH_TO_GITHUB` | 成功后创建 PR | false |
 | `GITHUB_REPO` | PR 目标仓库 owner/name | triton-lang/triton-ascend |
 | `GH_TOKEN` | GitHub token (PR 创建) | -- |
@@ -179,6 +182,12 @@ Round 1-N: AI fix → validate_fix → build
 
 **负责模块**: `pipeline/ir_patch.py`
 
+> **预构建 LLVM 包复用（可选）**：仅用于**基线 LLVM（Phase 2.5）**编译；各步 IR 管线的
+> LLVM 重建一律源码编译（需验证 AI 调整后的补丁）。设置 `TA_USE_PREBUILT_LLVM=true` 后，
+> 编译前会先按 "pin 前 8 位 + `llvm_patch_*.patch` 内容 sha256 前 8 位 + 平台后缀"自动拼出
+> OBS 包名，命中则下载解压到 `LLVM_INSTALL_PREFIX` 并写 `.llvm_hash` 标记，跳过
+> cmake+ninja编译LLVM；未命中自动回退源码编译。
+
 #### Step C.5: LLVM20Compat FileCheck 守卫 (每条路径、每个 step)
 
 编译 TA 成功后、pytest 用例前运行。逐文件执行
@@ -263,6 +272,16 @@ Round 1-N: [OOM? → 降并发重跑] → AI fix → validate_fix → rebuild �
 
 `TAConfig` dataclass 通过 `from_env()` 一次性读取所有环境变量。管道步骤接收
 config 作为第二个参数，不再散落各处的 `os.getenv()` 调用。
+
+### 预构建 LLVM 复用
+
+LLVM 编译是同步流程中比较耗时的环节。llvm未发生变更的情况下，base llvm无需从头开始编译，在base llvm构建入口插入"预构建包优先"分支：
+
+- **包名自动计算**：`llvm-<pin前8位>-<补丁内容sha256前8位>-<os>-<arch>.tar.gz`，与 CI（`ascend-llvm-build.yml`）的命名/哈希算法逐字节一致；
+- **平台自动适应**：`uname -m` → `x64/arm64` 自动映射，OS 标识默认 `ubuntu` 可覆盖；
+- **安全性**：双 hash 键控保证只在"LLVM 版本 + 补丁内容均未变"时命中；AI 调整过补丁（hash 变化）→ 404 → 自动回退编译，避免旧包误用；
+- **兜底**：下载/解压/校验任何一步失败都回退原有源码编译，默认关闭，
+  对未开启的运行无影响；解压后写 `.llvm_hash` 标记，与断点续跑探测可正常衔接。
 
 ### 日志系统
 
