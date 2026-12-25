@@ -76,6 +76,11 @@ flowchart TD
     style IR_PASS fill:#4a9,stroke:#333
 ```
 
+## 预构建 LLVM 包复用（可选）
+
+仅用于**基线 LLVM 编译**（Phase 2.5）：设置 `TA_USE_PREBUILT_LLVM=true` 后，`build_baseline_llvm` 会先自动拼出 OBS 包名（`llvm-<pin前8位>-<补丁内容sha256前8位>-<平台后缀>.tar.gz`，后缀规则与
+`setup_patch.py` 一致）并下载解压，命中则直接复用并写 `.llvm_hash` 标记；404/断网/解压失败自动回退源码编译。各步 IR 管线的 LLVM 重建一律源码编译（需验证 AI 调整后的补丁），不使用缓存。
+
 ## 修复代码评价机制
 
 ```
@@ -116,6 +121,9 @@ Layer 3: 实际验证
 | `SKIP_E2E_TEST` | `false` | 跳过测试 |
 | `SKIP_BASELINE_LLVM` | `false` | 跳过基线 LLVM 编译（已有 LLVM 时使用） |
 | `SKIP_LLVM_REBUILD` | `false` | 跳过 LLVM 版本变更时的重编译 |
+| `TA_USE_PREBUILT_LLVM` | `false` | 复用 OBS 预构建 LLVM 包（自动匹配包名），跳过源码编译；失败自动回退编译 |
+| `TA_LLVM_PREBUILT_URL` | `https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds` | 预构建 LLVM 包桶基础 URL |
+| `TRITON_LLVM_SYSTEM_SUFFIX` | 自动检测（如 `ubuntu-arm64`） | 包名 target-os-arch 后缀，与 setup_patch.py 同规则，可整体覆盖 |
 
 > 构建固定开启 `TRITON_BUILD_TD=ON`：会通过 `setup_patch.py` clone/fetch 并构建 pinned
 > `third_party/ascend/Triton-distributed-ascend`（`TritonDistributed` 插件 + `triton_dist`

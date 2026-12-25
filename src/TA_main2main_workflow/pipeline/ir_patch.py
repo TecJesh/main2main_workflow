@@ -14,11 +14,15 @@ Key entry points:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from TA_main2main_workflow.agent.opencode_adapter import run_opencode_adapter
@@ -133,13 +137,15 @@ def build_baseline_llvm(ctx: WorkflowContext, config: TAConfig) -> WorkflowConte
     else:
         log.info("No existing Ascend patch found — building clean LLVM")
 
-    # Build LLVM
-    try:
-        prefix = _do_llvm_build(llvm_project, llvm_install, required_hash)
-        log.status(True, f"Baseline LLVM built at {prefix}")
-    except Exception as e:
-        log.error(f"Baseline LLVM build failed: {e}")
-        return ctx.copy_with(build_passed=False)
+    if _try_prebuilt_llvm(llvm_install, required_hash, ascend_path):
+        log.status(True, f"Baseline LLVM ready at {llvm_install}")
+    else:
+        try:
+            prefix = _do_llvm_build(llvm_project, llvm_install, required_hash)
+            log.status(True, f"Baseline LLVM built at {prefix}")
+        except Exception as e:
+            log.error(f"Baseline LLVM build failed: {e}")
+            return ctx.copy_with(build_passed=False)
 
     # Stash/drop patch changes to leave clean tree
     _ensure_llvm_workspace_clean(llvm_project, "post-baseline build")
@@ -1580,6 +1586,189 @@ def _clean_checkout_apply_patch(
 def _get_current_llvm_hash(ascend_path: Path) -> str:
     """Read the current LLVM pin (cmake/llvm-hash.txt or cmake/llvm-info.json)."""
     return read_llvm_hash(ascend_path)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Prebuilt LLVM package support
+# ═══════════════════════════════════════════════════════════════════════════
+
+_PREBUILT_LLVM_DEFAULT_BASE = (
+    "https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds"
+)
+
+
+def _prebuilt_llvm_enabled() -> bool:
+    return os.getenv("TA_USE_PREBUILT_LLVM", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+
+def _prebuilt_llvm_base_url() -> str:
+    return os.getenv("TA_LLVM_PREBUILT_URL", "").strip() or _PREBUILT_LLVM_DEFAULT_BASE
+
+
+def _is_linux_os(os_id: str) -> bool:
+    """True when /etc/os-release declares the given ID (mirrors setup_patch.py)."""
+    try:
+        with open("/etc/os-release", encoding="utf-8") as fh:
+            return f'ID="{os_id}"' in fh.read()
+    except OSError:
+        return False
+
+
+def _prebuilt_llvm_system_suffix() -> str | None:
+    """target-os-arch suffix used in the OBS package filename.
+
+    Mirrors ``third_party/ascend/build/setup_patch.py`` so the workflow
+    requests exactly the package the build itself would download:
+      - ``TRITON_LLVM_SYSTEM_SUFFIX`` env override wins;
+      - Darwin → ``macos-{arch}``;
+      - Linux arm64 → ``ubuntu-arm64`` (``almalinux-arm64`` on AlmaLinux);
+      - Linux x64 → ``ubuntu-x64`` when glibc > 2.28, else ``almalinux-x64``
+        (the AlmaLinux/manylinux build targets glibc 2.28 and runs anywhere
+        >= 2.28, so it is the safe choice on old images);
+      - unsupported platform → None (fall back to the source build).
+    """
+    suffix = os.getenv("TRITON_LLVM_SYSTEM_SUFFIX", "").strip()
+    if suffix:
+        return suffix
+    system = platform.system()
+    try:
+        arch = {
+            "x86_64": "x64",
+            "arm64": "arm64",
+            "aarch64": "arm64",
+        }[platform.machine()]
+    except KeyError:
+        arch = platform.machine()
+    if system == "Darwin":
+        return f"macos-{arch}"
+    if system != "Linux":
+        return None
+    if arch == "arm64":
+        return "almalinux-arm64" if _is_linux_os("almalinux") else "ubuntu-arm64"
+    if arch == "x64":
+        if _is_linux_os("almalinux"):
+            return "almalinux-x64"
+        try:
+            vglibc = tuple(map(int, platform.libc_ver()[1].split(".")))
+            vglibc = vglibc[0] * 100 + vglibc[1]
+        except (IndexError, ValueError):
+            log.warning("Cannot parse glibc version — assuming almalinux-x64 suffix")
+            return "almalinux-x64"
+        return "ubuntu-x64" if vglibc > 228 else "almalinux-x64"
+    return None
+
+
+def _llvm_patch_hash(ascend_path: Path) -> str:
+    """8-char sha256 of the sorted ``llvm_patch_*.patch`` contents.
+
+    Mirrors ``ascend-llvm-build.yml`` and ``setup_patch.py``: sha256 of the
+    concatenated patch files (sorted by name), first 8 chars, or
+    ``00000000`` when none exist.
+    """
+    patch_dir = ascend_path / "third_party" / "ascend" / "patch"
+    if not patch_dir.is_dir():
+        return "00000000"
+    files = sorted(patch_dir.glob("llvm_patch_*.patch"))
+    if not files:
+        return "00000000"
+    digest = hashlib.sha256()
+    for f in files:
+        digest.update(f.read_bytes())
+    return digest.hexdigest()[:8]
+
+
+def _prebuilt_llvm_url(ascend_path: Path, required_hash: str) -> str | None:
+    """Prebuilt package URL for the required LLVM pin, or None if disabled."""
+    if not _prebuilt_llvm_enabled():
+        return None
+    suffix = _prebuilt_llvm_system_suffix()
+    if not suffix:
+        return None
+    patch_hash = _llvm_patch_hash(ascend_path)
+    name = f"llvm-{required_hash[:8]}-{patch_hash}-{suffix}.tar.gz"
+    return f"{_prebuilt_llvm_base_url()}/{name}"
+
+
+def _download_prebuilt_llvm(url: str, dest: Path) -> bool:
+    """Stream-download the package; False on any HTTP/network failure."""
+    try:
+        req = urllib.request.Request(
+            url, headers={"User-Agent": "ta-main2main-workflow"}
+        )
+        with urllib.request.urlopen(req, timeout=3600) as resp:
+            status = getattr(resp, "status", None)
+            if status is not None and status != 200:
+                log.warning(f"Prebuilt LLVM HTTP {status}: {url}")
+                return False
+            size = int(resp.headers.get("Content-Length") or 0)
+            with open(dest, "wb") as fh:
+                shutil.copyfileobj(resp, fh, length=1024 * 1024)
+        log.status(True, f"Downloaded prebuilt LLVM ({size / 1e6:.0f} MB)")
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            log.info("No prebuilt LLVM package for this pin/patch (404)")
+        else:
+            log.warning(f"Prebuilt LLVM download failed (HTTP {e.code})")
+        return False
+    except Exception as e:
+        log.warning(f"Prebuilt LLVM download failed: {e}")
+        return False
+
+
+def _extract_prebuilt_llvm(tarball: Path, llvm_install: Path) -> bool:
+    """Unpack the OBS package (single top-level dir) into the install prefix."""
+    try:
+        llvm_install.mkdir(parents=True, exist_ok=True)
+        rc = subprocess.call(
+            [
+                "tar",
+                "-xzf",
+                str(tarball),
+                "-C",
+                str(llvm_install),
+                "--strip-components=1",
+            ]
+        )
+        if rc != 0:
+            log.warning(f"Prebuilt LLVM extraction failed (tar exit {rc})")
+            return False
+    except Exception as e:
+        log.warning(f"Prebuilt LLVM extraction failed: {e}")
+        return False
+    if not (llvm_install / "bin").is_dir():
+        log.warning("Prebuilt LLVM extraction produced no bin/ directory")
+        return False
+    return True
+
+
+def _try_prebuilt_llvm(
+    llvm_install: Path, required_hash: str, ascend_path: Path | None
+) -> bool:
+    """Use a prebuilt LLVM package when one matches; False → compile from source."""
+    url = _prebuilt_llvm_url(ascend_path, required_hash) if ascend_path else None
+    if url is None:
+        return False
+    log.section(f"Use Prebuilt LLVM (hash {required_hash[:12]})")
+    log.key_value("URL", url)
+    tarball = WORKSPACE_DIR / "llvm-prebuilt" / f"llvm-{required_hash[:8]}.tar.gz"
+    tarball.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if tarball.exists():
+            tarball.unlink()
+        if not _download_prebuilt_llvm(url, tarball):
+            return False
+        if not _extract_prebuilt_llvm(tarball, llvm_install):
+            return False
+        (llvm_install / ".llvm_hash").write_text(required_hash, encoding="utf-8")
+        log.status(True, f"Prebuilt LLVM ready at {llvm_install}")
+        return True
+    finally:
+        tarball.unlink(missing_ok=True)
 
 
 def _do_llvm_build(llvm_project: Path, llvm_install: Path, required_hash: str) -> str:

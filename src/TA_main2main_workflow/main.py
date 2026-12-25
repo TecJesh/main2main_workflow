@@ -56,6 +56,17 @@ Environment variables:
                           npuir_adapter_to_llvm_23.patch)
   TA_SKIP_TEST_KEYWORDS — comma/space separated pytest -k exclusion
                          keywords (default: topk — skips test_topk.py)
+  TA_USE_PREBUILT_LLVM — "true" to download a prebuilt LLVM package from OBS
+                         (keyed by LLVM pin + llvm_patch_* content) for the
+                         BASELINE LLVM build instead of compiling from source;
+                         per-step IR rebuilds always compile. Falls back to
+                         the source build when no package matches (default: false)
+  TA_LLVM_PREBUILT_URL — base URL of the prebuilt LLVM bucket (default:
+                         https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds)
+  TRITON_LLVM_SYSTEM_SUFFIX — target-os-arch suffix for the package filename,
+                         auto-detected (ubuntu/almalinux × x64/arm64, with the
+                         same glibc heuristic as setup_patch.py); set to
+                         override, e.g. "ubuntu-arm64"
 """
 
 import argparse
