@@ -285,18 +285,39 @@ def build_triton(
         run_git_no_check(td_path, "clean", "-fd")
 
     log.section("Build Triton-Ascend")
-    log.info(f"Running: {python_exe} setup.py install")
-    with open(build_log, "w", encoding="utf-8") as fh:
-        fh.write(f"=== setup.py install ===\n{' '.join(build_env.keys())}\n\n")
-        fh.flush()
-        rc = stream_cmd(
-            [python_exe, "setup.py", "install"],
-            cwd=ascend_path,
-            log_fh=fh,
-            timeout=1800,
-            env=build_env,
-            label="Building Triton-Ascend",
-        )
+    # Custom build command override: when TA_BUILD_COMMAND is set, run the
+    # complete shell command as-is via `bash -c` (inline env assignments and
+    # ${...} expansion supported).  build_env is still merged into the
+    # subprocess environment so ${LLVM_INSTALL_PREFIX} / ${MAX_JOBS} etc.
+    # resolve as usual.  Empty → the default `python3 setup.py install`.
+    custom_build_cmd = config.build_command.strip()
+    if custom_build_cmd:
+        log.key_value("Build command", "TA_BUILD_COMMAND (custom)")
+        log.info("Running custom build command")
+        with open(build_log, "w", encoding="utf-8") as fh:
+            fh.write(f"=== custom build command ===\n{custom_build_cmd}\n\n")
+            fh.flush()
+            rc = stream_cmd(
+                ["bash", "-c", custom_build_cmd],
+                cwd=ascend_path,
+                log_fh=fh,
+                timeout=1800,
+                env=build_env,
+                label="Building Triton-Ascend (custom command)",
+            )
+    else:
+        log.info(f"Running: {python_exe} setup.py install")
+        with open(build_log, "w", encoding="utf-8") as fh:
+            fh.write(f"=== setup.py install ===\n{' '.join(build_env.keys())}\n\n")
+            fh.flush()
+            rc = stream_cmd(
+                [python_exe, "setup.py", "install"],
+                cwd=ascend_path,
+                log_fh=fh,
+                timeout=1800,
+                env=build_env,
+                label="Building Triton-Ascend",
+            )
     passed = rc == 0
 
     result = {

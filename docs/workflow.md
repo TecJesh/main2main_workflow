@@ -124,6 +124,7 @@ Layer 3: 实际验证
 | `TA_USE_PREBUILT_LLVM` | `false` | 复用 OBS 预构建 LLVM 包（自动匹配包名），跳过源码编译；失败自动回退编译 |
 | `TA_LLVM_PREBUILT_URL` | `https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds` | 预构建 LLVM 包桶基础 URL |
 | `TRITON_LLVM_SYSTEM_SUFFIX` | 自动检测（如 `ubuntu-arm64`） | 包名 target-os-arch 后缀，与 setup_patch.py 同规则，可整体覆盖 |
+| `TA_BUILD_COMMAND` | (空) | 自定义完整编译命令（`bash -c` 执行，支持行内 env 与 `${...}` 展开）；未设置时用默认 `python3 setup.py install` |
 
 > 构建固定开启 `TRITON_BUILD_TD=ON`：会通过 `setup_patch.py` clone/fetch 并构建 pinned
 > `third_party/ascend/Triton-distributed-ascend`（`TritonDistributed` 插件 + `triton_dist`
