@@ -73,6 +73,7 @@ Phase Push:          (可选) push + gh pr create
 | `TA_USE_PREBUILT_LLVM` | 复用预构建 LLVM 包（按 pin + 补丁内容自动匹配包名），跳过源码编译；无匹配包时自动回退源码编译。 | false |
 | `TA_LLVM_PREBUILT_URL` | 预构建 LLVM 包桶基础 URL | 默认https://triton-ascend-artifacts.obs.myhuaweicloud.com/llvm-builds |
 | `TRITON_LLVM_SYSTEM_SUFFIX` | 包名 target-os-arch 后缀，自动检测（与 setup_patch.py 同规则）；可整体覆盖 | 自动（如 ubuntu-arm64） |
+| `TA_BUILD_COMMAND` | 自定义完整编译命令（`bash -c` 执行，支持行内 env 与 `${...}` 展开）；未设置时用默认 `python3 setup.py install` | 空（默认构建） |
 | `PUSH_TO_GITHUB` | 成功后创建 PR | false |
 | `GITHUB_REPO` | PR 目标仓库 owner/name | triton-lang/triton-ascend |
 | `GH_TOKEN` | GitHub token (PR 创建) | -- |

@@ -54,6 +54,11 @@ Environment variables:
                          (default: triton-ascend-3.7.0.patch,
                           triton-ascend-dev-3.7.0.patch,
                           npuir_adapter_to_llvm_23.patch)
+  TA_BUILD_COMMAND     — full shell command to build triton-ascend; when set,
+                         runs as-is via `bash -c` (inline env assignments and
+                         ${...} expansion supported, e.g. "LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} \\
+                         TRITON_BUILD_WITH_CCACHE=true ... python3 setup.py install")
+                         instead of the default build (empty = default)
   TA_SKIP_TEST_KEYWORDS — comma/space separated pytest -k exclusion
                          keywords (default: topk — skips test_topk.py)
   TA_USE_PREBUILT_LLVM — "true" to download a prebuilt LLVM package from OBS

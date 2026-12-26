@@ -44,6 +44,12 @@ class TAConfig:
     llvm_repo_url: str = "https://github.com/llvm/llvm-project.git"
     build_procs: int = 32
     test_procs: int = 16
+    # Full shell command override for building triton-ascend (TA_BUILD_COMMAND).
+    # When set, run as-is via `bash -c` (env assignments + ${...} expansion
+    # supported, e.g. "LLVM_SYSPATH=${LLVM_INSTALL_PREFIX} ... python3 setup.py
+    # install") instead of the default `python3 setup.py install` with
+    # build_env.  Empty = default build.
+    build_command: str = ""
 
     # ── Skip flags ────────────────────────────────────────────────────────
     resume: bool = False  # resume interrupted run via checkpoint + git probes
@@ -145,6 +151,7 @@ class TAConfig:
             ),
             build_procs=_env_int_fallback("BUILD_PROCS", "MAX_JOBS", 32),
             test_procs=_env_int_fallback("TEST_PROCS", "NUM_PROCS", 16),
+            build_command=os.getenv("TA_BUILD_COMMAND", "").strip(),
             resume=_env_bool("TA_RESUME", False),
             skip_ai_analysis=_env_bool("SKIP_AI_ANALYSIS", False),
             skip_build=_env_bool("SKIP_BUILD", False),
