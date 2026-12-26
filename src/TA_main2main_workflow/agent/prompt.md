@@ -71,9 +71,10 @@ The active mode is: {mode}
      Ascend-owned exceptions listed above (e.g.
      python/triton/runtime/autotuner.py), lib/, include/, bin/,
      python/src/, python/build_helpers.py, CMakeLists.txt, AND setup.py.
-     version.txt at the repo root is fork-owned wheel-version state managed
-     by the workflow — NEVER edit it (a rejected edit triggers a full
-     revert of the whole attempt).  NEVER edit these files in the working
+     version.txt at the repo root is fork-owned wheel-version state: the
+     AI MAY update it when the upgrade changes the wheel version (keep it
+     in sync with python/triton/__init__.py / setup.py); avoid unrelated
+     churn.  NEVER edit these files in the working
      tree or commit them directly, even when they appear in
      patch_touched_parent.  All adaptations for
      community files MUST be written into the owning patch under

@@ -208,11 +208,15 @@ def ai_fix(
 # the actual diff by validate_fix); all other Ascend setup/build
 # behavior changes go through the
 # third_party/ascend/build/setup_patch.py monkey-patch hook layer.
+# version.txt at the repo root is fork-owned wheel-version state: the
+# AI may update it when the upgrade changes the wheel version (keep it
+# in sync with python/triton/__init__.py / setup.py).
 _ALLOWED_FIX_PREFIXES = [
     "third_party/ascend/",
     "python/triton/extension/",
     "python/triton/runtime/code_cache.py",
     "python/triton/runtime/libentry.py",
+    "version.txt",
 ]
 
 # Vendor backends are never touched even if listed in a patch.
