@@ -71,8 +71,11 @@ The active mode is: {mode}
      Ascend-owned exceptions listed above (e.g.
      python/triton/runtime/autotuner.py), lib/, include/, bin/,
      python/src/, python/build_helpers.py, CMakeLists.txt, AND setup.py.
-     NEVER edit these files in the working tree or commit them directly,
-     even when they appear in patch_touched_parent.  All adaptations for
+     version.txt at the repo root is fork-owned wheel-version state managed
+     by the workflow — NEVER edit it (a rejected edit triggers a full
+     revert of the whole attempt).  NEVER edit these files in the working
+     tree or commit them directly, even when they appear in
+     patch_touched_parent.  All adaptations for
      community files MUST be written into the owning patch under
      third_party/ascend/patch/ (dev-only behavior ->
      triton-ascend-dev-<ver>.patch / -main; general source adaptation ->
@@ -1167,6 +1170,15 @@ The active mode is: {mode}
        from that temp directory (see "community baseline & patch authoring"
        §3). Do NOT trust a worktree carrying build-applied patch content.
        Repeat step 4 until it passes.
+       npuir patches (npuir_adapter_to_llvm_<N>.patch): the workflow gate
+       and the build BOTH check against LF-normalized AscendNPU-IR files —
+       the pristine submodule can carry CRLF files (root CMakeLists.txt is
+       CRLF at HEAD), which fails a literal `git apply --check` on line
+       endings alone.  When verifying an npuir patch, LF-normalize the
+       touched files in the temp dir (copy with \r\n→\n) before checking;
+       keep the patch's hunk context lines in LF.  Do NOT CRLF-ify patch
+       context to force a literal pass — the build LF-normalizes the
+       submodule files first and would then reject the patch.
     6. Write a short summary to {step_dir}/step_summary.md describing which
        hunks were re-positioned, under the "Ascend Backend Adaptation"
        heading (shared rule above).
