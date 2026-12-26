@@ -151,10 +151,11 @@ Apply the smallest triton-ascend change that restores compatibility:
   edited directly, even when listed in `patch_touched_parent` (that list only
   means patch-managed).
 - `setup.py` is a read-only community build entry carrying only the two
-  pre-existing Ascend hook calls (`_ascend_prepare`/`_ascend_activate`). NEVER
-  edit `setup.py` content in fix/conflict; NEVER add pybind11/nanobind imports,
-  `get_*_cmake_args` methods, CMake args, setup kwargs/packages/dependencies,
-  etc. All Ascend setup/build behavior changes MUST be implemented in
+  pre-existing Ascend hook calls (`_ascend_prepare`/`_ascend_activate`);
+  re-anchoring them (if a merge dropped/moved them) is the only permitted
+  edit. NEVER add pybind11/nanobind imports, `get_*_cmake_args` methods,
+  CMake args, setup kwargs/packages/dependencies, etc. All Ascend
+  setup/build behavior changes MUST be implemented in
   `third_party/ascend/build/setup_patch.py` via monkey patching
   (`prepare`/`activate`/`patch_module`, `CMakeBuild`/global overrides). In
   setup_sync only minimally re-anchor the two existing hook lines if upstream

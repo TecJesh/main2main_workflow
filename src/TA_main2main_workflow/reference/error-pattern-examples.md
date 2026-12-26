@@ -29,7 +29,8 @@ Other upstream paths are read-only upstream baseline (including community files
 such as `python/triton/runtime/autotuner.py` and `setup.py`); put adaptations
 into the owning TA source patch (`triton-ascend-dev-<ver>.patch` for dev-only
 behavior), never edit the source directly. `setup.py` is a read-only community
-build entry (upstream content + two existing hook calls only); all Ascend
+build entry (upstream content + the two existing hook calls only — re-anchoring
+them if a merge dropped/moved them is the sole permitted edit); all Ascend
 setup/build behavior changes go through `third_party/ascend/build/setup_patch.py`
 monkey patch (prepare/activate/patch_module, CMakeBuild/global overrides).
 

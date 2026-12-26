@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from TA_main2main_workflow.agent.opencode_adapter import run_opencode_adapter
+from TA_main2main_workflow.pipeline.setup_sync import _setup_py_change_is_hook_only
 from TA_main2main_workflow.utils.config import TAConfig
 from TA_main2main_workflow.utils.context import WorkflowContext
 from TA_main2main_workflow.utils.logging import get_logger
@@ -50,6 +51,13 @@ def ai_fix(
         prev = ctx.steps[ctx.current_step - 1]
         prev_step_id = prev["id"]
         prev_summary = WORKSPACE_DIR / STEPS_DIR / prev_step_id / "step_summary.md"
+        prev_summary_path = str(prev_summary) if prev_summary.exists() else ""
+    elif attempt > 1:
+        # Same-step retry: step_dir/step_summary.md was overwritten by the
+        # previous fix attempt — point the AI at it so it can see what was
+        # already diagnosed/fixed instead of re-diagnosing from scratch.
+        prev_step_id = f"{step_id}-fix-{attempt - 1}"
+        prev_summary = step_dir / "step_summary.md"
         prev_summary_path = str(prev_summary) if prev_summary.exists() else ""
     is_last_step = ctx.current_step >= ctx.total_steps - 1
     ascend_npu_ir_fix = _detect_ascend_npu_ir_errors(ascend_path, step_id)
@@ -140,7 +148,7 @@ def ai_fix(
         # being committed directly.
         op_restore = _read_ai_op_restore_files(step_dir)
 
-        is_valid, reason = validate_fix(
+        is_valid, reason, illegal_files = validate_fix(
             ascend_path,
             pre_files,
             ai_edits,
@@ -149,17 +157,21 @@ def ai_fix(
         )
         if not is_valid:
             log.warning(f"Fix validation FAILED: {reason}")
-            log.warning("Reverting invalid changes...")
+            log.warning(
+                "Reverting illegal change(s): "
+                f"{', '.join(illegal_files) if illegal_files else '(none listed)'}"
+            )
             # Write rejection feedback so AI can adjust on next attempt
             rejection_file = fix_dir / "fix_rejection.txt"
             rejection_file.write_text(
                 f"VALIDATION REJECTED: {reason}\n"
+                f"Reverted files: {', '.join(illegal_files)}\n"
                 f"Allowed paths: {', '.join(_ALLOWED_FIX_PREFIXES)}\n"
                 f"Op-restore paths: {', '.join(_OP_RESTORE_PREFIXES)}\n"
                 f"Modified files (AI edits): {ai_edits}\n",
                 encoding="utf-8",
             )
-            _revert_illegal_changes(ascend_path)
+            _revert_illegal_changes(ascend_path, illegal_files)
             return ctx.copy_with(
                 last_fix_modified_files=[], last_fix_op_restore_files=[]
             )
@@ -190,9 +202,11 @@ def ai_fix(
 # patches under third_party/ascend/patch/.  The ONLY direct-edit
 # exceptions are python/triton/extension/,
 # python/triton/runtime/code_cache.py, and
-# python/triton/runtime/libentry.py.  setup.py is NOT editable: it is a
-# community build entry carrying only the two pre-existing Ascend hook
-# calls; all Ascend setup/build behavior changes go through the
+# python/triton/runtime/libentry.py.  setup.py is a community build
+# entry carrying only the two pre-existing Ascend hook calls: a
+# hook-only re-anchor is the sanctioned minimal edit (validated against
+# the actual diff by validate_fix); all other Ascend setup/build
+# behavior changes go through the
 # third_party/ascend/build/setup_patch.py monkey-patch hook layer.
 _ALLOWED_FIX_PREFIXES = [
     "third_party/ascend/",
@@ -231,7 +245,7 @@ def validate_fix(
     modified_files: list[str],
     op_restore_files: list[str] | None = None,
     patch_touched_files: list[str] | None = None,
-) -> tuple[bool, str]:
+) -> tuple[bool, str, list[str]]:
     """Validate that AI fixes only touch allowed paths.
 
     *op_restore_files*: files the AI reported as restored deleted
@@ -247,12 +261,14 @@ def validate_fix(
     The deleted-frontend-op restore via ``op_restore_files.txt`` is
     the only sanctioned source-edit flow.
 
-    Returns (is_valid, reason).
+    Returns ``(is_valid, reason, illegal_files)`` — *illegal_files* lists
+    the paths the caller must revert (a subset of the reported files);
+    it is empty when validation passes.
     """
     restore_set = set(op_restore_files or [])
     del patch_touched_files  # intentionally not an edit allowance
     if not modified_files and not restore_set:
-        return False, "No files were modified"
+        return False, "No files were modified", []
 
     for f in modified_files:
         if f in restore_set:
@@ -260,17 +276,27 @@ def validate_fix(
                 return False, (
                     f"Op-restore file '{f}' is outside the frontend op "
                     f"paths. Allowed: {', '.join(_OP_RESTORE_PREFIXES)}"
-                )
+                ), [f]
             continue
         if any(f.startswith(p) for p in _NEVER_EDIT_PREFIXES):
-            return False, f"File '{f}' is under a vendor backend path — never edit it"
-        if f == "setup.py":
             return False, (
-                "File 'setup.py' is a read-only community build entry — never "
-                "edit it directly. Implement Ascend setup/build behavior changes "
-                "via third_party/ascend/build/setup_patch.py monkey patch "
+                f"File '{f}' is under a vendor backend path — never edit it"
+            ), [f]
+        if f == "setup.py":
+            # setup.py may only carry the two minimal Ascend hook calls
+            # (their logic lives in setup_patch.py's monkey patch) — a
+            # hook-only re-anchor is the sanctioned edit, mirroring the
+            # setup_sync gate.  Anything beyond that is rejected.
+            if _setup_py_change_is_hook_only(ascend_path):
+                continue
+            return False, (
+                "File 'setup.py' is a read-only community build entry — only "
+                "re-anchoring the two pre-existing Ascend hook calls "
+                "(_ascend_prepare / _ascend_activate) is allowed. Any other "
+                "setup/build logic must go through "
+                "third_party/ascend/build/setup_patch.py monkey patch "
                 "(prepare/activate/patch_module, CMakeBuild/global overrides)"
-            )
+            ), [f]
         if f == _DISTRIBUTED_DIR or f.startswith(_DISTRIBUTED_DIR + "/"):
             return False, (
                 f"File '{f}' is inside the pinned Triton-distributed-ascend "
@@ -280,7 +306,7 @@ def validate_fix(
                 "repo root) and wire third_party/ascend/build/setup_patch.py "
                 "to restore touched TD files to pinned HEAD and git apply the "
                 "patch after checkout"
-            )
+            ), [f]
         if any(f.startswith(p) for p in _ALLOWED_FIX_PREFIXES):
             continue
         return False, (
@@ -290,7 +316,7 @@ def validate_fix(
             "Community upstream files are read-only baseline — write "
             "adaptations into third_party/ascend/patch/*.patch, never "
             "edit the source file directly"
-        )
+        ), [f]
 
     # Op-restore claims that were not reported as modified are
     # suspicious too — reject them so patch regeneration never picks
@@ -300,9 +326,9 @@ def validate_fix(
             return False, (
                 f"Op-restore file '{f}' is outside the frontend op paths. "
                 f"Allowed: {', '.join(_OP_RESTORE_PREFIXES)}"
-            )
+            ), [f]
 
-    return True, "all changes within allowed paths"
+    return True, "all changes within allowed paths", []
 
 
 def _list_tracked_files(repo: Path) -> set[str]:
@@ -428,13 +454,40 @@ def _expand_modified_files(
     return list(dict.fromkeys(expanded))
 
 
-def _revert_illegal_changes(repo: Path) -> None:
-    """Revert all uncommitted changes and remove untracked files."""
+def _revert_illegal_changes(repo: Path, illegal_files: list[str]) -> None:
+    """Revert only the files that failed fix validation.
+
+    The previous whole-tree revert (``git checkout -- .`` + ``git clean
+    -fd``) destroyed legitimate fixes on allowed paths — e.g. a
+    ``setup_patch.py`` toggle listed next to an illegal ``setup.py``
+    edit — forcing the AI to redo them from scratch every attempt.
+    Tracked illegal files are restored from HEAD; untracked paths under
+    illegal names are removed; the nested Triton-distributed checkout is
+    restored to its pinned HEAD so rejected direct TD source edits never
+    linger into the next build.
+    """
+    illegal_files = [f for f in illegal_files or [] if f]
+    if not illegal_files:
+        return
     try:
-        run_git(repo, "checkout", "--", ".")
-        run_git(repo, "clean", "-fd")
+        known = set(run_git(repo, "ls-files", "--", *illegal_files).split())
     except Exception as e:
-        log.error(f"Failed to revert changes: {e}")
+        log.error(f"Failed to list illegal files: {e}")
+        known = set()
+    tracked = [f for f in illegal_files if f in known]
+    if tracked:
+        try:
+            run_git(repo, "checkout", "--", *tracked)
+            log.info(f"Reverted {len(tracked)} illegal tracked file(s)")
+        except Exception as e:
+            log.error(f"Failed to revert illegal changes: {e}")
+    untracked = [f for f in illegal_files if f not in known]
+    if untracked:
+        try:
+            run_git_no_check(repo, "clean", "-fd", "--", *untracked)
+            log.info(f"Removed {len(untracked)} illegal untracked path(s)")
+        except Exception as e:
+            log.error(f"Failed to clean illegal untracked files: {e}")
     # The nested Triton-distributed checkout is a separate git repo not
     # affected by parent-repo checkout/clean; restore it to its pinned HEAD
     # so rejected direct TD source edits do not linger into the next build.
