@@ -323,6 +323,27 @@ git diff <upstream-3.2-ref> <upstream-3.5-ref> -- <file>
 git log --oneline <upstream-3.2-ref>..<upstream-3.5-ref> -- <file>
 ```
 
+### 4.5 `.github/workflows` 与 CI 文件冲突
+
+`.github/` 下的文件（workflow YAML、issue/PR 模板、CODEOWNERS 等）不属于
+`third_party/ascend/` 上游路径，也不是 Ascend 直接可编辑例外——**按社区上游文件
+处理：冲突时逐字接受上游/incoming 版本，不保留 fork 侧改动**。fork 在历史提交中
+对 `.github/` 的本地修改（如删除某个上游 workflow、调整 runner 匹配、改 CI 缓存
+策略）由 workflow 自己的同步/PR 流程管理，不应通过冲突解决阶段落盘为 fork 版本。
+
+- **常规修改/修改冲突**：`git checkout --theirs -- <path>` 取上游版本。
+- **delete/modify 冲突（fork 删除了某上游 CI 文件，上游又修改了它）**：同样取
+  upstream 版本恢复该文件——`git checkout --theirs -- <path>` 后 `git add <path>`。
+  恢复一个 fork 曾删除的上游 CI workflow 是安全默认：该 workflow 是否在 fork 仓库
+  真正生效由 fork 的 CI 引用链（如 `ascend-ci.yml` 的 `uses:`）决定，保留文件本身
+  不会启用任何 fork 侧没有的 job。
+- 不要花时间考古 fork 删除该文件的提交意图：`.github/` 冲突一律以上游为准，
+  无需 `git log` 排查 fork 历史。
+- 例外：`sync-upstream.yml` / `protected-files-check.yml` 等 fork 自有的 workflow
+  不在上游基线中、不会产生冲突；若 fork 自建 workflow 与上游同名产生真实合并冲突，
+  按 `third_party/ascend/` 之外的原则处理时仍需遵守上游路径零侵入约束（改动写
+  patch 或 `third_party/ascend/`，不直接改）。
+
 ---
 
 ## 5. 注意事项与最佳实践
