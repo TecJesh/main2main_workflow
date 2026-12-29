@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -438,7 +439,17 @@ def _counters(ctx: WorkflowContext) -> dict[str, int]:
 
 
 def start_fresh_run(ctx: WorkflowContext, config: TAConfig) -> None:
-    """Reset the checkpoint for a brand-new (non-resume) run."""
+    """Reset the checkpoint for a brand-new (non-resume) run.
+
+    Also wipes per-step artifacts (``steps/<step_id>/`` analysis.md,
+    step_summary.md, review.md, build/test logs, opencode transcripts) left
+    by a previous run, so a fresh run never feeds stale context to the AI.
+    Resume runs are unaffected — they go through ``initialize_resume``.
+    """
+    steps_dir = WORKSPACE_DIR / STEPS_DIR
+    if steps_dir.exists():
+        shutil.rmtree(steps_dir, ignore_errors=True)
+    steps_dir.mkdir(parents=True, exist_ok=True)
     save_state(_new_state(ctx, config))
 
 

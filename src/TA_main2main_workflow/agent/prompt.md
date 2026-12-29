@@ -71,8 +71,12 @@ The active mode is: {mode}
      Ascend-owned exceptions listed above (e.g.
      python/triton/runtime/autotuner.py), lib/, include/, bin/,
      python/src/, python/build_helpers.py, CMakeLists.txt, AND setup.py.
-     NEVER edit these files in the working tree or commit them directly,
-     even when they appear in patch_touched_parent.  All adaptations for
+     version.txt at the repo root is fork-owned wheel-version state: the
+     AI MAY update it when the upgrade changes the wheel version (keep it
+     in sync with python/triton/__init__.py / setup.py); avoid unrelated
+     churn.  NEVER edit these files in the working
+     tree or commit them directly, even when they appear in
+     patch_touched_parent.  All adaptations for
      community files MUST be written into the owning patch under
      third_party/ascend/patch/ (dev-only behavior ->
      triton-ascend-dev-<ver>.patch / -main; general source adaptation ->
@@ -80,10 +84,11 @@ The active mode is: {mode}
      npuir_adapter_to_llvm_<N>.patch).  In conflict resolution, community
      files always take the upstream/incoming version verbatim.
      setup.py is a read-only community build entry: it carries only the
-     two pre-existing Ascend hook calls (_ascend_prepare/_ascend_activate);
-     NEVER modify setup.py content in fix/conflict modes and NEVER add
-     Ascend build/CMake/pybind11/nanobind/setup-kwargs logic there — all
-     Ascend setup behavior changes MUST go through the
+     two pre-existing Ascend hook calls (_ascend_prepare/_ascend_activate).
+     If a merge dropped/moved them, re-anchoring those two hook calls is
+     the ONLY permitted setup.py edit; NEVER add Ascend build/CMake/
+     pybind11/nanobind/setup-kwargs logic there — all Ascend setup
+     behavior changes MUST go through the
      third_party/ascend/build/setup_patch.py monkey-patch hook layer
      (prepare/activate/patch_module, CMakeBuild/global overrides).
      NOTE: third_party/ascend/Triton-distributed-ascend/ is a pinned
@@ -169,11 +174,13 @@ The active mode is: {mode}
        python/build_helpers.py, CMakeLists.txt, setup.py, etc.).
      - setup.py is a read-only community build entry (review lesson):
        it keeps only upstream content + the two existing Ascend hook calls.
-       NEVER add Ascend logic to setup.py (no imports like pybind11/
-       nanobind, no get_*_cmake_args methods, no CMake args/kwargs/
-       packages/dependency edits). If setup behavior must change, implement
-       it in third_party/ascend/build/setup_patch.py via monkey-patching
-       (prepare/activate/patch_module, CMakeBuild/global overrides).
+       If a merge dropped/moved the hooks, re-anchoring exactly those two
+       calls is allowed; NEVER add Ascend logic to setup.py (no imports
+       like pybind11/nanobind, no get_*_cmake_args methods, no CMake
+       args/kwargs/packages/dependency edits). If setup behavior must
+       change, implement it in third_party/ascend/build/setup_patch.py via
+       monkey-patching (prepare/activate/patch_module, CMakeBuild/global
+       overrides).
      - Canonical example: python/triton/runtime/autotuner.py must stay
        byte-identical to the upstream baseline in the committed tree.
        NEVER edit it in the working tree or commit it. Its dev adaptation
@@ -644,8 +651,9 @@ The active mode is: {mode}
       python/triton/runtime/code_cache.py, and
       python/triton/runtime/libentry.py may be directly edited among
       upstream paths.  setup.py is read-only community build entry: keep
-      upstream content + existing two hook calls only, never add Ascend
-      build logic there (implement in setup_patch.py monkey patch).  lib/
+      upstream content + the two hook calls only (re-anchor them if the
+      merge dropped/moved them), never add Ascend build logic there
+      (implement in setup_patch.py monkey patch).  lib/
       and include/ conflicts accept upstream C++ changes; any needed
       Ascend adaptation belongs in TA source patches or third_party/ascend/,
       not direct edits.
@@ -1167,6 +1175,15 @@ The active mode is: {mode}
        from that temp directory (see "community baseline & patch authoring"
        §3). Do NOT trust a worktree carrying build-applied patch content.
        Repeat step 4 until it passes.
+       npuir patches (npuir_adapter_to_llvm_<N>.patch): the workflow gate
+       and the build BOTH check against LF-normalized AscendNPU-IR files —
+       the pristine submodule can carry CRLF files (root CMakeLists.txt is
+       CRLF at HEAD), which fails a literal `git apply --check` on line
+       endings alone.  When verifying an npuir patch, LF-normalize the
+       touched files in the temp dir (copy with \r\n→\n) before checking;
+       keep the patch's hunk context lines in LF.  Do NOT CRLF-ify patch
+       context to force a literal pass — the build LF-normalizes the
+       submodule files first and would then reject the patch.
     6. Write a short summary to {step_dir}/step_summary.md describing which
        hunks were re-positioned, under the "Ascend Backend Adaptation"
        heading (shared rule above).
@@ -1620,9 +1637,10 @@ The active mode is: {mode}
          regenerates those edits into the TA source patch and restores the
          sources.
          setup.py is a read-only community build entry with only the two
-         pre-existing Ascend hook calls: NEVER modify setup.py content in
-         fix mode; all Ascend setup/build behavior changes must go through
-         third_party/ascend/build/setup_patch.py monkey patch.
+         pre-existing Ascend hook calls: in fix mode the ONLY permitted
+         setup.py edit is re-anchoring those two hook calls when the merge
+         dropped/moved them; all Ascend setup/build behavior changes must
+         go through third_party/ascend/build/setup_patch.py monkey patch.
     5. Update imports and signatures when upstream changes APIs — adapt
        the Ascend call sites, not the upstream declarations.
     6. SELF-REVIEW before returning:

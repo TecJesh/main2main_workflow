@@ -13,9 +13,10 @@ to likely triton-ascend files.
 > upstream paths are **read-only upstream baseline** — including community
 > files under `python/triton/` such as `python/triton/runtime/autotuner.py`,
 > plus `lib/`, `include/`, `bin/`, `python/src/`, `python/build_helpers.py`,
-> `CMakeLists.txt`, and `setup.py` (read-only community build entry; all
-> Ascend setup/build behavior changes go through
-> `third_party/ascend/build/setup_patch.py` monkey patch, never setup.py
+> `CMakeLists.txt`, and `setup.py` (read-only community build entry: only
+> re-anchoring the two pre-existing hook calls if a merge dropped/moved them
+> is allowed; all Ascend setup/build behavior changes go through
+> `third_party/ascend/build/setup_patch.py` monkey patch, never other setup.py
 > logic). `third_party/ascend/Triton-distributed-ascend/` is a pinned
 > third-party nested checkout (built when `TRITON_BUILD_TD=ON`) and is NOT a
 > direct-edit target despite its path — TD fixes go into
@@ -92,9 +93,10 @@ to likely triton-ascend files.
 
 **Setup hooks (current branches).** `setup.py` only carries two hook calls —
 `_ascend_prepare()` near the top and `_ascend_activate()` before `setup(...)`.
-`setup.py` itself is a read-only community build entry: never edit its content
-in fix/conflict, and never add pybind11/nanobind imports, CMake args, methods,
-setup kwargs or dependency logic there. All Ascend setup/build overrides live
+`setup.py` itself is a read-only community build entry: only re-anchoring the
+two hook calls (if a merge dropped/moved them) is permitted — never add
+pybind11/nanobind imports, CMake args, methods, setup kwargs or dependency
+logic there. All Ascend setup/build overrides live
 in `third_party/ascend/build/` (mainly `setup_patch.py` monkey patching:
 `prepare`/`activate`/`patch_module`, `CMakeBuild`/global overrides; review
 lesson PR #3954). When upstream `setup.py` changes, check that override layer

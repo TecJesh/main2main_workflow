@@ -323,6 +323,36 @@ git diff <upstream-3.2-ref> <upstream-3.5-ref> -- <file>
 git log --oneline <upstream-3.2-ref>..<upstream-3.5-ref> -- <file>
 ```
 
+### 4.5 `.github/workflows` 与 CI 文件冲突
+
+`.github/` 下的文件（workflow YAML、issue/PR 模板、CODEOWNERS 等）不属于
+`third_party/ascend/` 上游路径，也不是 Ascend 直接可编辑例外。冲突处理按
+**该文件是否被 Ascend 侧实际使用**区分，而不是一律以上游为准：
+
+- **上游自带、Ascend 未使用到的文件**：与上游保持一致——冲突时逐字接受
+  upstream/incoming 版本（`git checkout --theirs -- <path>`）。此类冲突几乎
+  总是 fork 历史中对该上游文件做了错误/多余修改（如删除某个上游 workflow、
+  调整 runner 匹配、改 CI 缓存策略）导致的，冲突解决阶段借此修正回上游版本。
+- **Ascend 特定使用到的修改**：保留 fork 侧版本（`git checkout --ours -- <path>`）。
+  判断依据是 fork 仓库当前的 CI 引用链——Ascend 自建 workflow（如
+  `ascend-ci.yml`）通过 `uses:` 或触发器实际引用的上游 workflow、Ascend
+  runner 匹配、以及 fork 有意保留/改写的 CI 行为，属于 fork 侧资产，冲突时
+  以 Ascend 版本为准。
+
+- **delete/modify 冲突**：同样按上述归属判断。Ascend 未使用到的上游文件被
+  fork 删除后上游又修改：取 upstream 版本恢复（`git checkout --theirs -- <path>`
+  后 `git add <path>`）——保留文件本身不会启用任何 fork 侧没有的 job，其是否
+  生效由 fork 的 CI 引用链决定。Ascend 使用到的文件若 fork 删除、上游修改：
+  保留 fork 删除结果，不恢复上游。
+- 判断「Ascend 是否使用到」以 fork 仓库当前实际引用链为准（grep
+  `.github/workflows/` 下各 workflow 的 `uses:` 与其他引用，以及 runner 匹配、
+  触发条件），不要凭文件是否存在于上游基线判断，也无需 `git log` 考古 fork
+  删除/修改该文件的提交意图。
+- 例外：`sync-upstream.yml` / `protected-files-check.yml` 等 fork 自建的 workflow
+  不在上游基线中、通常不会产生冲突；若 fork 自建 workflow 与上游同名产生真实
+  合并冲突，按上面的归属规则处理（fork 自建且 Ascend 使用到 → 取 ours），并
+  仍需遵守上游路径零侵入约束（改动写 patch 或 `third_party/ascend/`，不直接改）。
+
 ---
 
 ## 5. 注意事项与最佳实践

@@ -40,7 +40,8 @@ Before editing, read `reference/07-sync-code-constraints.md` and
 - **`setup.py` is read-only — use `setup_patch.py` monkey patch (review lesson)**:
   `setup.py` is a community build entry that carries only upstream content +
   the two pre-existing Ascend hook calls (`_ascend_prepare` / `_ascend_activate`).
-  NEVER edit `setup.py` content in fix/conflict; NEVER add Ascend setup/build
+  Re-anchoring exactly those two hook calls (if a merge dropped/moved them) is
+  the ONLY permitted setup.py edit; NEVER add Ascend setup/build
   logic there (no pybind11/nanobind imports, no `get_*_cmake_args` methods, no
   CMake args/kwargs/packages/dependency logic). Implement all Ascend setup/build
   behavior changes in `third_party/ascend/build/setup_patch.py` via monkey
@@ -103,7 +104,8 @@ Before editing, read `reference/07-sync-code-constraints.md` and
 > `python/triton/runtime/libentry.py` may be edited directly; any other
 > upstream file change must live in TA source patches (see 07/08).
 > `setup.py` is read-only: keep upstream content + the two existing Ascend
-> hook calls; all Ascend setup/build behavior changes go through
+> hook calls (re-anchor them if a merge dropped/moved them); all Ascend
+> setup/build behavior changes go through
 > `third_party/ascend/build/setup_patch.py` monkey patch.
 
 ---
@@ -117,7 +119,8 @@ Triton-Ascend is a **fork** of upstream Triton that adds Ascend NPU backend supp
    (`python/triton/extension/`, `python/triton/runtime/code_cache.py`,
    `python/triton/runtime/libentry.py` are direct-edit exceptions among
    upstream paths; `setup.py` is read-only and carries only the two existing
-   Ascend hook calls, all setup behavior goes through `setup_patch.py`).
+   Ascend hook calls (re-anchor them if a merge dropped/moved them), all
+   setup behavior goes through `setup_patch.py`).
 
 2. **Ascend backend in third_party**: `third_party/ascend/` contains the
    Ascend NPU backend implementation.

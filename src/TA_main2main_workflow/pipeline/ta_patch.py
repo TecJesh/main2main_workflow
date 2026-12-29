@@ -235,12 +235,10 @@ def adjust_patches(
             continue
         # Only reach here when `git apply --check` failed — capture the
         # failure so the log shows the check-then-adjust chain explicitly.
-        check = run_git_no_check(
-            ascend_path, "apply", "--check", *_check_args(patch_file)
-        )
+        _, err = _check_applies_with_error(ascend_path, patch_file)
         log.warning(
             f"{patch_file.name} does NOT apply (git apply --check failed): "
-            f"{(check.stderr or check.stdout or '').strip()[-200:]}"
+            f"{err[-200:]}"
         )
         log.info("AI will adjust hunk positions only (semantics preserved)")
         _adjust_patch_with_ai(ctx, config, ascend_path, patch_file)
@@ -248,17 +246,12 @@ def adjust_patches(
             log.status(True, f"{patch_file.name} applies after adjustment")
             ready.append(str(patch_file))
         else:
-            check = run_git_no_check(
-                ascend_path, "apply", "--check", *_check_args(patch_file)
-            )
+            _, err = _check_applies_with_error(ascend_path, patch_file)
             log.error(
                 f"Patch {patch_file.name} still does not apply after "
                 "AI adjustment — build will fail to apply it"
             )
-            log.error(
-                "Last check error: "
-                f"{(check.stderr or check.stdout or '').strip()[-400:]}"
-            )
+            log.error(f"Last check error: {err[-400:]}")
             all_ok = False
 
     return ctx.copy_with(
@@ -810,13 +803,62 @@ def _check_applies(ascend_path: Path, patch_file: Path) -> bool:
 
 
 def _check_applies_with_error(ascend_path: Path, patch_file: Path) -> tuple[bool, str]:
-    """Like ``_check_applies`` but also returns git's error output."""
-    args = ["apply", "--check"]
+    """Like ``_check_applies`` but also returns git's error output.
+
+    npuir patches are checked against an LF-normalized copy of the
+    touched AscendNPU-IR files, mirroring the build's apply path
+    (setup_patch.py::_apply_npuir_patch LF-normalizes the submodule
+    files before applying).  The pristine submodule can carry CRLF files
+    (root CMakeLists.txt is CRLF at HEAD), so a literal check would fail
+    on line endings alone and patch_fix would then "fix" the patch in a
+    way that breaks the real build apply.
+    """
     if patch_file.name.startswith(_NPUIR_PATCH_PREFIX):
-        args += ["--directory", SUBMODULE_DIR]
-    args.append(str(patch_file))
-    result = run_git_no_check(ascend_path, *args)
+        return _check_npuir_applies_lf(ascend_path, patch_file)
+    result = run_git_no_check(ascend_path, "apply", "--check", str(patch_file))
     return result.returncode == 0, (result.stderr or result.stdout or "").strip()
+
+
+def _check_npuir_applies_lf(ascend_path: Path, patch_file: Path) -> tuple[bool, str]:
+    """``git apply --check`` for an npuir patch against LF-normalized files.
+
+    Mirrors the build: setup_patch.py::_apply_npuir_patch converts the
+    touched AscendNPU-IR files CRLF→LF and applies the patch with
+    ``--directory`` from the repo root.  The touched files are copied
+    (LF-normalized) into a temp tree and checked there, so the pristine
+    submodule is never mutated and the result matches what the real
+    build apply will do.
+    """
+    sub_path = ascend_path / SUBMODULE_DIR
+    if not sub_path.is_dir():
+        return False, "AscendNPU-IR submodule directory missing"
+    touched = list(dict.fromkeys(_parse_patch_paths(patch_file)))
+    # Rename sections need the old (a/) side present too.
+    for old in _parse_patch_old_paths(patch_file):
+        if old not in touched:
+            touched.append(old)
+    if not touched:
+        return False, "patch touches no AscendNPU-IR files"
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="ta-npuir-check-") as tmp:
+        prefix = Path(tmp) / SUBMODULE_DIR
+        for rel in touched:
+            src = sub_path / rel
+            if not src.is_file():
+                continue
+            dst = prefix / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(src.read_bytes().replace(b"\r\n", b"\n"))
+        result = run_git_no_check(
+            Path(tmp),
+            "apply",
+            "--check",
+            "--directory",
+            SUBMODULE_DIR,
+            str(patch_file),
+        )
+        return result.returncode == 0, (result.stderr or result.stdout or "").strip()
 
 
 def _sync_submodule(ascend_path: Path) -> bool:
@@ -872,6 +914,17 @@ def _parse_patch_paths(patch_file: Path) -> list[str]:
         for m in re.finditer(r"^--- a/(\S+)$", text, re.MULTILINE):
             if m.group(1) != "/dev/null":
                 paths.append(m.group(1))
+    return paths
+
+
+def _parse_patch_old_paths(patch_file: Path) -> list[str]:
+    """Extract the ``a/`` (old-side) target paths from git-diff headers."""
+    text = patch_file.read_text(encoding="utf-8", errors="replace")
+    paths: list[str] = []
+    for m in re.finditer(r"^diff --git a/(\S+) b/(\S+)$", text, re.MULTILINE):
+        a_path = m.group(1)
+        if a_path != "/dev/null":
+            paths.append(a_path)
     return paths
 
 
@@ -937,10 +990,8 @@ def _adjust_patch_with_ai(
     step_dir.mkdir(parents=True, exist_ok=True)
 
     for attempt in range(1, _MAX_ADJUST_RETRIES + 1):
-        check = run_git_no_check(
-            ascend_path, "apply", "--check", *_check_args(patch_file)
-        )
-        if check.returncode == 0:
+        ok, err = _check_applies_with_error(ascend_path, patch_file)
+        if ok:
             log.status(True, f"{patch_file.name} applies after adjustment")
             return
 
@@ -966,7 +1017,7 @@ def _adjust_patch_with_ai(
                     "reference_dir": _REF,
                     "mode": "patch_fix",
                     "patch_file": str(patch_file),
-                    "apply_error": (check.stderr or check.stdout or "")[-4000:],
+                    "apply_error": err[-4000:],
                     "merge_mode": ctx.merge_mode,
                     "base_rev": ctx.step_start_ascend_head,
                     "error_logs": json.dumps([str(patch_file)], ensure_ascii=False),
@@ -989,12 +1040,3 @@ def _adjust_patch_with_ai(
         f"Patch {patch_file.name} could not be adjusted after "
         f"{_MAX_ADJUST_RETRIES} attempts"
     )
-
-
-def _check_args(patch_file: Path) -> list[str]:
-    """git apply --check args mirroring setup.py's apply layout."""
-    args: list[str] = []
-    if patch_file.name.startswith(_NPUIR_PATCH_PREFIX):
-        args += ["--directory", SUBMODULE_DIR]
-    args.append(str(patch_file))
-    return args
